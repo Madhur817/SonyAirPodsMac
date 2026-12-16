@@ -5,7 +5,7 @@
 //  IOBluetooth adapter: finds a connected Sony headset, discovers and opens
 //  its MDR RFCOMM control channel, and hosts a SonyDeviceSession (all
 //  protocol logic lives there, testable without Bluetooth). Mirrors the
-//  session's status into SonyHeadphoneState for the UI.
+//  session's status into HeadsetState for the UI.
 //
 //  Threading: this class is used from the main thread. IOBluetooth can deliver
 //  delegate callbacks on its own queue, so every callback hops to main first.
@@ -31,7 +31,7 @@ final class SonyBluetoothManager: NSObject {
 
     // MARK: State
 
-    let state: SonyHeadphoneState
+    let state: HeadsetState
     private var session: SonyDeviceSession?
 
     private var connectNotification: IOBluetoothUserNotification?
@@ -71,7 +71,7 @@ final class SonyBluetoothManager: NSObject {
 
     // MARK: Init
 
-    init(state: SonyHeadphoneState) {
+    init(state: HeadsetState) {
         self.state = state
         super.init()
     }
@@ -262,7 +262,7 @@ final class SonyBluetoothManager: NSObject {
             selector: #selector(bluetoothDeviceDisconnected(_:device:))
         )
 
-        let name = newDevice.name ?? "Sony Headphones"
+        let name = newDevice.name ?? "Headphones"
         state.resetForNewDevice(name: name, address: newDevice.addressString ?? "")
         state.isDeviceConnected = true
         log("attached \(name)")

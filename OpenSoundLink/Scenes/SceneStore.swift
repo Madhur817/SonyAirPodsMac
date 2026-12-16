@@ -7,7 +7,7 @@
 //  in SceneLibrary (SoundScene.swift); applying a scene goes through
 //  SonyBluetoothManager.applyScene(_:).
 //
-//  Main thread only, like SonyHeadphoneState.
+//  Main thread only, like HeadsetState.
 //
 
 import Foundation

@@ -13,7 +13,7 @@ import SwiftUI
 import AppKit
 
 struct MenuBarPopoverView: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
     @ObservedObject var updater: UpdateController
     @ObservedObject var scenes: SceneStore
@@ -81,7 +81,7 @@ struct MenuBarPopoverView: View {
                 .opacity(state.isDeviceConnected ? 1 : 0.4)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.isDeviceConnected ? state.displayName : "Sony Headphones")
+                Text(state.isDeviceConnected ? state.displayName : "Headphones")
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                 HStack(spacing: 5) {
@@ -405,7 +405,7 @@ struct MenuBarPopoverView: View {
 
     private var disconnectedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Connect your Sony headphones in Bluetooth settings. Controls appear here automatically.")
+            Text("Connect your headphones in Bluetooth settings. Controls appear here automatically.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

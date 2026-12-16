@@ -76,7 +76,7 @@ enum MainWindowMetrics {
 }
 
 struct MainWindowView: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     @ObservedObject var router: MainWindowRouter
     let manager: SonyBluetoothManager
     let updater: UpdateController
@@ -167,7 +167,7 @@ struct MainWindowView: View {
 /// The headset at the top of the sidebar, like the Apple Account row in
 /// System Settings. Selecting it shows My Device.
 private struct SidebarDeviceRow: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
 
     var body: some View {
         HStack(spacing: 10) {
@@ -265,7 +265,7 @@ struct NotConnectedSection: View {
                 Button("Bluetooth Settings…") { openBluetoothSettings() }
             } label: {
                 RowLabel("Connect Your Headphones",
-                         detail: "Connect your Sony headphones in Bluetooth settings. Their controls appear here automatically.")
+                         detail: "Connect your headphones in Bluetooth settings. Their controls appear here automatically.")
             }
         }
     }

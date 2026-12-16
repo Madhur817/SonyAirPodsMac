@@ -10,7 +10,7 @@
 import SwiftUI
 
 struct MyDevicePage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     var body: some View {
@@ -140,7 +140,7 @@ struct MyDevicePage: View {
 
 /// The device's picture, name, connection state and batteries.
 private struct DeviceHeader: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
 
     var body: some View {
         HStack(spacing: 14) {
@@ -202,7 +202,7 @@ private struct DeviceHeader: View {
 
 /// Media keys and volume through the headset, for whatever device is playing.
 private struct NowPlayingSection: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     @State private var draftVolume: Double = 0
@@ -277,7 +277,7 @@ private struct NowPlayingSection: View {
 
 /// The equalizer preset as a pop-up menu.
 struct EqualizerPresetPicker: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
     var title = "Equalizer"
 
@@ -293,7 +293,7 @@ struct EqualizerPresetPicker: View {
 
 /// The ambient level slider. The level is sent when the drag ends.
 struct AmbientLevelRow: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     @State private var draft: Double = 20
@@ -361,7 +361,7 @@ struct SpeakToChatOptionRows: View {
 /// One multipoint device with its actions, like a row in Bluetooth settings.
 struct PairedDeviceRow: View {
     let device: PairedDevice
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
     var allowsForget = false
 

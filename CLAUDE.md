@@ -33,7 +33,7 @@ OpenSoundLink/
 │                 clock, headset; shortcut/URL/intent commands), SceneRulesSection.swift, ShortcutsActions.swift
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
 │                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
-├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
+├── Models/       HeadsetState.swift (ObservableObject; main thread only)
 ├── Scenes/       SoundScene.swift (model, what a scene saves and sends, JSON storage; Foundation-only),
 │                 SceneStore.swift (ObservableObject; main thread only)
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),

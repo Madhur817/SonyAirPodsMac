@@ -1,21 +1,36 @@
 //
-//  SonyHeadphoneState.swift
+//  HeadsetState.swift
 //  OpenSoundLink
 //
 //  Single source of truth for the UI. Mutated only on the main thread
 //  (IOBluetooth, CoreAudio listeners and Carbon hotkeys all deliver there).
 //
+//  Every brand fills the brand-neutral part: the connection, the batteries,
+//  the form and `snapshot` (noise control, EQ presets, extras…). A Sony
+//  headset also fills the Sony fields (sound mode, ambient level, DSEE,
+//  `status`…), which the Sony controls read as before; for other brands they
+//  stay at "not supported", so those controls hide themselves.
+//
 
 import Foundation
 import Combine
 
-final class SonyHeadphoneState: ObservableObject {
+final class HeadsetState: ObservableObject {
+
+    // MARK: Brand
+
+    /// Whose protocol the connected headset speaks.
+    @Published var brand: HeadsetBrand = .sony
+    /// Everything the brand-neutral UI shows, for any brand.
+    @Published var snapshot = HeadsetSnapshot(brand: .sony, deviceName: "")
+
+    var isSony: Bool { brand == .sony }
 
     // MARK: Connection
 
-    /// Baseband/A2DP link to a supported Sony device is up.
+    /// Baseband/A2DP link to a supported device is up.
     @Published var isDeviceConnected = false
-    /// The MDR RFCOMM control channel is open (Sony closes it when idle).
+    /// The RFCOMM control channel is open (Sony closes it when idle).
     @Published var isRFCOMMChannelOpen = false
     /// Init handshake finished and the protocol version is known.
     @Published var isHandshakeComplete = false
@@ -95,7 +110,8 @@ final class SonyHeadphoneState: ObservableObject {
     /// Model name from the headset, or the Bluetooth name.
     var displayName: String {
         if let model = status.modelName, !model.isEmpty { return model }
-        return deviceName.isEmpty ? "Sony Headphones" : deviceName
+        if let model = snapshot.modelName, !model.isEmpty { return model }
+        return deviceName.isEmpty ? "Headphones" : deviceName
     }
 
     // MARK: Derived
@@ -124,17 +140,7 @@ final class SonyHeadphoneState: ObservableObject {
 
     /// Presets to offer: the ones the headset listed (else Sony's usual set),
     /// always including the current one.
-    var equalizerPresetChoices: [EqualizerPresetInfo] {
-        var list = status.equalizer?.presets ?? []
-        if list.isEmpty {
-            list = SonyEQPreset.selectable.map { EqualizerPresetInfo(id: $0.rawValue, name: $0.displayName) }
-        }
-        let current = equalizerPresetID
-        if !list.contains(where: { $0.id == current }) {
-            list.append(EqualizerPresetInfo(id: current, name: EqualizerPresetInfo.displayName(for: current)))
-        }
-        return list
-    }
+    var equalizerPresetChoices: [EqualizerPresetInfo] { status.equalizerPresetChoices }
 
     /// What an earbud button can be set to. Models without sound-mode control
     /// can't assign it to a button, unless the headset already has it there.
@@ -176,7 +182,7 @@ final class SonyHeadphoneState: ObservableObject {
     /// Mirrors the protocol session's status. Assigns only changed values so
     /// SwiftUI doesn't re-render for no-op updates.
     func apply(_ status: SonyDeviceStatus) {
-        func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<SonyHeadphoneState, T>, _ value: T) {
+        func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<HeadsetState, T>, _ value: T) {
             if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
         }
         set(\.deviceForm, status.form)
@@ -206,12 +212,55 @@ final class SonyHeadphoneState: ObservableObject {
         set(\.connectionError, status.connectionError)
         set(\.lastError, status.lastError)
         set(\.status, status)
+        set(\.snapshot, status.headsetSnapshot(deviceName: deviceName))
     }
 
-    func resetForNewDevice(name: String, address: String) {
+    /// Mirrors a brand-neutral driver (every brand but Sony). The Sony
+    /// fields stay at "not supported", so the Sony controls stay hidden.
+    func apply(_ snapshot: HeadsetSnapshot) {
+        func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<HeadsetState, T>, _ value: T) {
+            if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+        }
+        func reading(_ battery: HeadsetBattery?) -> BatteryReading? {
+            battery.map { BatteryReading(level: $0.level, isCharging: $0.isCharging) }
+        }
+        let form: DeviceForm = snapshot.form == .overEar ? .overEar : .earbuds
+        set(\.deviceForm, form)
+        set(\.isRFCOMMChannelOpen, snapshot.isChannelOpen)
+        set(\.isHandshakeComplete, snapshot.isHandshakeComplete)
+        set(\.isConnecting, snapshot.isConnecting)
+        set(\.battery, reading(snapshot.batteries.single))
+        set(\.leftBattery, reading(snapshot.batteries.left))
+        set(\.rightBattery, reading(snapshot.batteries.right))
+        set(\.caseBattery, reading(snapshot.batteries.chargingCase))
+        set(\.lastError, snapshot.lastError)
+        var status = HeadsetState.statusWithoutSonyControls
+        status.form = form
+        status.modelName = snapshot.modelName
+        status.firmwareVersion = snapshot.firmwareVersion
+        status.isChannelOpen = snapshot.isChannelOpen
+        status.isHandshakeComplete = snapshot.isHandshakeComplete
+        status.isConnecting = snapshot.isConnecting
+        status.lastError = snapshot.lastError
+        set(\.status, status)
+        set(\.snapshot, snapshot)
+    }
+
+    /// A Sony status with every Sony control marked missing, for other brands.
+    private static var statusWithoutSonyControls: SonyDeviceStatus {
+        var status = SonyDeviceStatus()
+        status.soundControl = .none
+        status.supportsDSEE = false
+        status.supportsSpeakToChat = false
+        status.supportsEqualizer = false
+        return status
+    }
+
+    func resetForNewDevice(name: String, address: String, brand: HeadsetBrand = .sony) {
+        self.brand = brand
         deviceName = name
         deviceAddress = address
-        deviceForm = DeviceForm.guess(fromName: name)
+        deviceForm = brand == .sony ? DeviceForm.guess(fromName: name) : .earbuds
         protocolVersion = nil
         battery = nil
         leftBattery = nil
@@ -229,8 +278,19 @@ final class SonyHeadphoneState: ObservableObject {
         isHandshakeComplete = false
         isRFCOMMChannelOpen = false
         lastError = nil
-        status = SonyDeviceStatus()
-        status.form = deviceForm
+        if brand == .sony {
+            status = SonyDeviceStatus()
+            status.form = deviceForm
+            snapshot = status.headsetSnapshot(deviceName: name)
+        } else {
+            soundControl = .none
+            supportsDSEE = false
+            supportsSpeakToChat = false
+            supportsEqualizer = false
+            status = HeadsetState.statusWithoutSonyControls
+            status.form = deviceForm
+            snapshot = HeadsetSnapshot(brand: brand, deviceName: name)
+        }
     }
 
     func markDisconnected() {

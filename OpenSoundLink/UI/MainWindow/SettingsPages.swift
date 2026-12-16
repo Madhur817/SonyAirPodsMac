@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 // MARK: - Sound
 
 struct SoundPage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     @State private var draftBands: [Double] = []
@@ -254,7 +254,7 @@ private struct NCOptimizerSection: View {
 // MARK: - Voice
 
 struct VoicePage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     var body: some View {
@@ -303,7 +303,7 @@ struct VoicePage: View {
 // MARK: - Controls
 
 struct ControlsPage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
 
     var body: some View {
@@ -422,7 +422,7 @@ private struct PowerOffRow: View {
 // MARK: - Connections (multipoint)
 
 struct ConnectionsPage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
     @AppStorage("pinPlaybackToThisMac") private var pinToThisMac = false
 
@@ -479,7 +479,7 @@ struct ConnectionsPage: View {
 // MARK: - Settings
 
 struct SettingsPage: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let manager: SonyBluetoothManager
     @ObservedObject var updater: UpdateController
 

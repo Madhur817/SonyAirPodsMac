@@ -14,7 +14,7 @@ import Carbon.HIToolbox
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
-    private let state = SonyHeadphoneState()
+    private let state = HeadsetState()
     private let updater = UpdateController()
     /// Lazy: loaded after migrateLegacySettings() has copied older builds' settings.
     private lazy var scenes = SceneStore()
@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image = image
         button.appearsDisabled = !state.isDeviceConnected
 
-        var tooltip = state.isDeviceConnected ? state.deviceName : "No Sony headphones connected"
+        var tooltip = state.isDeviceConnected ? state.deviceName : "No headphones connected"
         if state.isDeviceConnected {
             tooltip += " — \(state.soundMode.displayName)"
             if let battery = state.primaryBattery { tooltip += " — \(battery.level)%" }
@@ -303,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// A borderless, non-activating panel that slides in at the top-right of the
 /// active screen, like the AirPods connection banner, then fades out.
 final class ConnectionHUDController {
-    private let state: SonyHeadphoneState
+    private let state: HeadsetState
     private var panel: NSPanel?
     private var hostingView: NSHostingView<ConnectionHUDView>?
     private var dismissWork: DispatchWorkItem?
@@ -315,7 +315,7 @@ final class ConnectionHUDController {
     private let screenInset: CGFloat = 14
     private let slideDistance: CGFloat = 24
 
-    init(state: SonyHeadphoneState) {
+    init(state: HeadsetState) {
         self.state = state
     }
 

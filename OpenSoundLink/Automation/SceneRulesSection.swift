@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 struct SceneRulesSection: View {
     @ObservedObject var automation: AutomationController
     @ObservedObject var scenes: SceneStore
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
 
     @State private var draft: RuleDraft?
     @State private var ruleToDelete: SceneRule?

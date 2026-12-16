@@ -80,7 +80,7 @@ OpenSoundLink/
 │                 ShortcutsActions.swift (App Intents)
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
 │                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
-├── Models/       SonyHeadphoneState.swift
+├── Models/       HeadsetState.swift
 ├── Scenes/       SoundScene.swift (what a scene saves and sends, storage; Foundation-only), SceneStore.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 VisualEffectBlur.swift, MainWindow/ (sidebar and pages)

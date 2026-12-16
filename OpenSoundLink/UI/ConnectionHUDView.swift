@@ -25,7 +25,7 @@ enum HUDReason: Equatable {
 }
 
 struct ConnectionHUDView: View {
-    @ObservedObject var state: SonyHeadphoneState
+    @ObservedObject var state: HeadsetState
     let reason: HUDReason
 
     static let size = CGSize(width: 340, height: 92)
@@ -46,7 +46,7 @@ struct ConnectionHUDView: View {
                 Text(reason.title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                Text(state.deviceName.isEmpty ? "Sony Headphones" : state.deviceName)
+                Text(state.deviceName.isEmpty ? "Headphones" : state.deviceName)
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)

@@ -23,7 +23,7 @@ final class AutomationController: ObservableObject {
 
     @Published private(set) var ruleList: SceneRuleList
 
-    let state: SonyHeadphoneState
+    let state: HeadsetState
     let manager: SonyBluetoothManager
     let scenes: SceneStore
 
@@ -35,7 +35,7 @@ final class AutomationController: ObservableObject {
     private var frontmostBundleID: String?
     private var isStarted = false
 
-    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, scenes: SceneStore,
+    init(state: HeadsetState, manager: SonyBluetoothManager, scenes: SceneStore,
          defaults: UserDefaults = .standard) {
         self.state = state
         self.manager = manager

@@ -3,7 +3,7 @@
 //  OpenSoundLink
 //
 //  Watches CoreAudio's default output device and records whether it is the
-//  connected Sony headset (state.isActiveAudioOutput).
+//  connected headset (state.isActiveAudioOutput).
 //
 
 import Foundation
@@ -11,7 +11,7 @@ import CoreAudio
 import Combine
 
 final class AudioRoutingMonitor {
-    private let state: SonyHeadphoneState
+    private let state: HeadsetState
     private var listener: AudioObjectPropertyListenerBlock?
     private var cancellables = Set<AnyCancellable>()
 
@@ -21,7 +21,7 @@ final class AudioRoutingMonitor {
         mElement: kAudioObjectPropertyElementMain
     )
 
-    init(state: SonyHeadphoneState) {
+    init(state: HeadsetState) {
         self.state = state
     }
 
@@ -69,13 +69,13 @@ final class AudioRoutingMonitor {
     // MARK: Private
 
     private func refresh() {
-        let isSony = state.isDeviceConnected && defaultOutputIsSonyHeadset()
-        if state.isActiveAudioOutput != isSony {
-            state.isActiveAudioOutput = isSony
+        let isHeadset = state.isDeviceConnected && defaultOutputIsHeadset()
+        if state.isActiveAudioOutput != isHeadset {
+            state.isActiveAudioOutput = isHeadset
         }
     }
 
-    private func defaultOutputIsSonyHeadset() -> Bool {
+    private func defaultOutputIsHeadset() -> Bool {
         guard let deviceID = defaultOutputDevice() else { return false }
 
         let transport = uint32Property(deviceID, kAudioDevicePropertyTransportType)

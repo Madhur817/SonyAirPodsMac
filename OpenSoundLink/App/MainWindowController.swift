@@ -11,7 +11,7 @@ import AppKit
 import SwiftUI
 
 final class MainWindowController: NSObject, NSWindowDelegate {
-    private let state: SonyHeadphoneState
+    private let state: HeadsetState
     private let manager: SonyBluetoothManager
     private let updater: UpdateController
     private let scenes: SceneStore
@@ -23,7 +23,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// default size once instead of a frame saved for the old layout.
     private static let frameAutosaveName = "MainWindowSettingsLayout"
 
-    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, updater: UpdateController, scenes: SceneStore,
+    init(state: HeadsetState, manager: SonyBluetoothManager, updater: UpdateController, scenes: SceneStore,
          automation: AutomationController) {
         self.state = state
         self.manager = manager
