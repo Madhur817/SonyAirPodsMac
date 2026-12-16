@@ -8,7 +8,7 @@ A free, open-source companion for wireless headphones on macOS 13 or later. No a
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
-**Other brands: in progress.** OnePlus, OPPO and realme earbuds come next, then Nothing and CMF; [docs/multi-brand.md](docs/multi-brand.md) has the research and the plan.
+**Other brands: early support, untested on real earbuds.** OnePlus, OPPO and realme earbuds (OnePlus Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X, realme Buds Air7 Pro, Air 5 Pro, T310, T300, T200 and others in the same table) and Nothing and CMF earbuds (Ear (1), Ear (2), Ear (stick), Ear (a), Ear (open), Ear (3), CMF Buds Pro 2) are recognised and get battery, noise control, EQ presets and wearing status where their model is known; other models of those brands get battery only. Nobody has tried them on real earbuds yet, so reports are welcome. [docs/multi-brand.md](docs/multi-brand.md) has the research and the design.
 
 ## Features
 
@@ -57,7 +57,7 @@ Choose your signing team under *Signing & Capabilities*, then Run. The app isn't
 
 ## Tests
 
-The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), scenes (what a scene saves and sends, and how scenes are stored), and scene automation (rule storage, matching, schedules, what each trigger applies and when a manual change wins, the URL scheme). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
+The protocol cores have no Bluetooth dependency and build as a standalone Swift package (`HeadsetCore`). For Sony it covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), scenes (what a scene saves and sends, and how scenes are stored), and scene automation (rule storage, matching, schedules, what each trigger applies and when a manual change wins, the URL scheme). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol. `Tests/HeadsetCoreTests` does the same for the OPPO and Nothing drivers (`FakeOPPOBuds`, `FakeNothingBuds`), brand detection and scenes on other brands:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
@@ -78,18 +78,22 @@ OpenSoundLink/
 ├── Automation/   SceneAutomation.swift (scene rules and their decisions; Foundation-only), AutomationURL.swift
 │                 (URL scheme; Foundation-only), AutomationController.swift (runs them), SceneRulesSection.swift,
 │                 ShortcutsActions.swift (App Intents)
-├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
-│                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
+├── Bluetooth/    HeadsetController.swift (the app's API to the headset), HeadsetDiscovery.swift (which device,
+│                 which brand), RFCOMMTransport.swift (IOBluetooth channel and reconnects)
+├── Brands/       protocol drivers, Foundation-only: Common/ (brand-neutral model, HeadsetDriver, detection),
+│                 Sony/ (SonyDeviceSession.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift…),
+│                 OPPO/ (OPPO / OnePlus / realme), Nothing/ (Nothing / CMF)
 ├── Models/       HeadsetState.swift
 ├── Scenes/       SoundScene.swift (what a scene saves and sends, storage; Foundation-only), SceneStore.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
-│                 VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
+│                 HeadsetControls.swift (controls for other brands), VisualEffectBlur.swift, MainWindow/
 ├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
 │                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only),
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its decisions)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
+Tests/OpenSoundLinkTests/   Sony protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
+Tests/HeadsetCoreTests/     OPPO and Nothing drivers, brand detection, scenes on other brands
 Tests/UpdateCoreTests/      updater logic tests
 packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbuild); make_background.py draws its window's background
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
@@ -99,7 +103,7 @@ packaging/release-notes/    <version>.md: the hand-written start of each release
 
 ## How the connection works
 
-1. `IOBluetoothDevice.register(forConnectNotifications:)` reports a connected device. It counts as a Sony headset if its SDP records include an MDR service UUID (v2 `956C7B26-…` is tried before v1 `96CC203E-…`). Model names are a fallback for devices with no cached SDP records.
+1. `IOBluetoothDevice.register(forConnectNotifications:)` reports a connected device. It counts as a Sony headset if its SDP records include an MDR service UUID (v2 `956C7B26-…` is tried before v1 `96CC203E-…`). Model names are a fallback for devices with no cached SDP records. Another brand's driver starts only when its own control service or its brand name identifies the device and the device is an audio device; a Sony headset always comes first.
 2. The app opens the RFCOMM channel for that service (one open at a time, 12 s timeout), waits 350 ms for the headset to settle, then sends Init (`00 00`). The reply's payload length gives the protocol version (4 bytes = v1, 8 bytes = v2). If no reply arrives within 2.5 s, the version is taken from the SDP UUID.
 3. Status queries follow: battery, sound mode, DSEE, Speak-to-Chat, EQ, and the lists of settings the headset supports. For ANC on v2, the app asks with both sub-commands (`0x15` and `0x17`) and learns the headset's payload layout from its reply.
 4. **The channel stays open** while the headset is connected, and the battery is re-read every 60 s. If the channel drops while the headset is still connected, the app reconnects on its own after 1, 2, 4, 8, 15 and 30 s; opening the menu or the window retries at once. A change made meanwhile waits in a queue (one per kind, newest wins) and is sent after the new handshake.
@@ -157,6 +161,11 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): Sony protocol research
 - [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient) (Plutoberth): protocol reference
 - [SonyHeadphonesClient / libmdr](https://github.com/mos9527/SonyHeadphonesClient) (mos9527): ambient-only sound control, multipoint, adaptive ambient sound, listening modes, playback, sound pressure, wearing status, and packet captures used in the tests
+- [QuickBuds](https://github.com/spizganed/QuickBuds) (GPL-3.0): the OPPO / OnePlus / realme protocol, its captured frames and the model list
+- [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): OPPO and Nothing protocol research
+- Nothing / CMF: EarA, something-x, nada, BudsLink and ear (web); [docs/multi-brand.md](docs/multi-brand.md) section 1b lists what each gave
+
+No code was copied from these projects; the byte layouts were re-implemented from their documentation and captures.
 
 ## License
 

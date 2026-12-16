@@ -14,7 +14,7 @@
 //  T110 answer with their own Seq. A request with no reply is resent after
 //  `replyTimeout`, at most `maxRetries` times, then dropped.
 //
-//  Implements `HeadsetDriver`. Not wired into the app yet (phase 2).
+//  Implements `HeadsetDriver`; HeadsetController starts it for OPPO-family earbuds.
 //  Foundation-only; tested against FakeOPPOBuds. Not thread-safe: main thread.
 //
 

@@ -1,14 +1,14 @@
 # Supporting more brands
 
-OpenSoundLink speaks only Sony's MDR protocol today. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
+OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 1):** research done; a brand-neutral headset model (`OpenSoundLink/Brands/Common/`) and tested protocol cores for OPPO, OnePlus and realme earbuds (`OpenSoundLink/Brands/OPPO/`) and for Nothing and CMF (`OpenSoundLink/Brands/Nothing/`) are in the tree. They compile into the app but nothing calls them yet, and `swift test` runs them as the `HeadsetCore` target. None of this has been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)).
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`) and the Nothing / CMF driver (`Brands/Nothing/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO and Nothing drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Research, this design, the OPPO / OnePlus / realme core with tests | done |
 | 1b | The Nothing / CMF core with tests ([section 1b](#1b-research-nothing-and-cmf)) | done |
-| 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO driver | next |
+| 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO and Nothing drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
 ---
@@ -259,7 +259,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 
 ### Transport
 
-`HeadsetTransport` is `SonyTransport` renamed: `isOpen`, `write`, `openChannel`. Each driver states its `HeadsetTransportKind`: `.rfcomm(serviceUUIDs:)` in order, or `.gatt(service:write:notify:)`. The RFCOMM adapter is today's `SonyBluetoothManager` minus everything Sony-specific: one open at a time, the 12 s open timeout plus `isOpen()` polling, `writeAsync` with buffers freed on completion, the hop to main with bytes copied, the reconnect series 1, 2, 4, 8, 15, 30 s while the headset is baseband-connected, and the single-instance rule. All of section 4.6 of CLAUDE.md applies to every RFCOMM brand unchanged. Two things are per brand: the settle delay (Sony 350 ms, OPPO 300 ms) and the refresh interval (Sony 60 s, OPPO 300 s), which come from the driver's `Timing`. A GATT adapter arrives with the first BLE brand (JBL).
+`HeadsetTransport` is `SonyTransport` renamed: `isOpen`, `write`, `openChannel`. Each driver states its `HeadsetTransportKind`: `.rfcomm(serviceUUIDs:)` in order, or `.gatt(service:write:notify:)`. The RFCOMM adapter (`RFCOMMTransport`) is the former `SonyBluetoothManager` minus everything Sony-specific: one open at a time, the 12 s open timeout plus `isOpen()` polling, `writeAsync` with buffers freed on completion, the hop to main with bytes copied, the reconnect series 1, 2, 4, 8, 15, 30 s while the headset is baseband-connected, and the single-instance rule. All of section 4.6 of CLAUDE.md applies to every RFCOMM brand unchanged. Two things are per brand: the settle delay (Sony 350 ms, OPPO 300 ms) and the refresh interval (Sony 60 s, OPPO 300 s), which come from the driver's `Timing`. A GATT adapter arrives with the first BLE brand (JBL).
 
 ### Detection
 
@@ -284,13 +284,13 @@ OpenSoundLink/Brands/
 Tests/HeadsetCoreTests/   OPPO and Nothing payload, model and session tests, FakeOPPOBuds, FakeNothingBuds
 ```
 
-`Brands/` is the `HeadsetCore` SwiftPM target, Foundation-only, and is excluded from `SonyMDRCore`. Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset` and `OPPO` prefixes.
+`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO` and `Nothing` prefixes.
 
 ---
 
 ## 4. Phase 2: moving Sony behind the abstraction
 
-Do this after `claude/sony-extras` and `claude/automation` are merged, since they touch the same files. Each step is a separate, buildable commit that keeps the app working on Sony headphones.
+Done on `claude/multi-brand-phase2`, one buildable commit (or two) per step. The plan as written follows; [How it was done](#how-phase-2-was-done) after it records what the code ended up doing where the two differ (the code won).
 
 1. **Shared timers and transport.** Make `MDRScheduler` / `MDRCancellable` / `SonyTransport` typealiases of `HeadsetScheduler` / `HeadsetCancellable` / `HeadsetTransport`, or the other way round, and move `Brands/Common` into `SonyMDRCore`'s sources (or have `SonyMDRCore` depend on `HeadsetCore`). Tests unchanged.
 2. **Sony snapshot mapping.** Add `SonyDeviceStatus.headsetSnapshot` (batteries, noise control with the model's `SoundControlSupport` modes, EQ presets from `EqualizerCapability` / `SonyEQPreset`, `wearingStatus` → `wear`, `playbackState` / `volume` → playback, `listeningModes` / `listeningMode` / `backgroundMusicRoom` → `soundStyle`, firmware, model, errors) and the Sony extras list (DSEE, Speak-to-Chat and its options, connection priority, adaptive ambient and sensitivity, NC Optimizer, sound pressure, auto power off, auto pause, voice guidance, general settings, buttons). Pure functions, unit-tested against today's status values.
@@ -300,6 +300,30 @@ Do this after `claude/sony-extras` and `claude/automation` are merged, since the
 6. **Scenes.** `SoundScene` stores `noiseSelection` (mode + level), `equalizerPresetID`, optional bands, and `extras: [settingID: value]`. Decode the old JSON keys (`soundMode`, `ambientLevel`, `dseeEnabled`, …) into the new form once, so saved scenes survive. Applying one still sends only what the current headset reports.
 7. **Wire in OPPO.** Add the OPPO rule to discovery, the 300 ms settle and 300 s refresh to its transport timing, and the silent-link fallback to the next service UUID. Put the OPPO session in `HeadsetController`'s factory.
 8. **Docs.** Update CLAUDE.md §3–4 and the README (supported models, credits for QuickBuds and Gadgetbridge).
+
+### How phase 2 was done
+
+The app layers are now:
+
+```text
+ UI (popover, window, HUD, hotkey, scenes)  reads HeadsetState, calls HeadsetController
+ HeadsetController (Bluetooth/)             owns the transport and the active driver; Sony setters go to the Sony session
+ HeadsetDiscovery (Bluetooth/)              connect notifications, cached SDP UUIDs → HeadsetBrandDetector
+ RFCOMMTransport (Bluetooth/)               one device's IOBluetooth channel; CLAUDE.md 4.6 for every brand
+ SonyDeviceSession · OPPODeviceSession · NothingDeviceSession   (Brands/, Foundation-only, tested with fakes)
+```
+
+Where the code departs from the plan:
+
+- **Step 1, targets.** `SonyMDRCore` and `HeadsetCore` became one target, `HeadsetCore` (a separate module would need every core type made `public`). The Sony tests stay in `Tests/OpenSoundLinkTests` and import it.
+- **Step 3, names.** The protocol's media-key requirement is `sendMediaKey(_:)`, because `sendPlaybackControl(.play)` would be ambiguous between Sony's `PlaybackControl` and `HeadsetPlaybackControl`. The phase 2 requirements (`transportWillOpen(serviceUUID:)`, `onSilentLink`, `set(settingID:value:)`, `setVolume`, `sendMediaKey`, `setSoundStyle`) all have default implementations, so drivers written against the phase 1 protocol compile unchanged. Choice extras use `String` option ids, not `UInt8`.
+- **Step 4, transport and timing.** The settle delay and the refresh interval stay in each driver's `Timing` (they're protocol timers, not transport ones); the transport takes only the brand's service UUIDs and its two error texts (Sony's are unchanged). Plain SPP is tried only when a device lists none of the brand's other services. A Sony headset that connects takes over from another brand's earbuds, and other brands need an Audio/Video device class, so a OnePlus phone is never taken for earbuds. Sony's name rule also keeps every name the app matched before ("…WF-C510" anywhere in the name).
+- **Step 5, the Sony views stay.** `HeadsetState` keeps the Sony fields and `status`, and the Sony popover and pages keep their own views, so a Sony headset looks and behaves exactly as before (several of those controls are richer than a generic row: drag-to-commit sliders, the band editor, Speak-to-Chat's options, multipoint). For other brands `HeadsetState.apply(_ snapshot:)` marks every Sony feature missing, which hides those views, and new brand-neutral sections (`UI/HeadsetControls.swift`: noise pills with a level picker, EQ preset menu, listening style, wearing, extras on their pages) appear behind `state.isSony == false`. Sony's extras list exists (`sonyExtras`, with `set(settingID:value:)` tested byte for byte against the Sony setters), ready for when the Sony views move to it.
+- **Step 6, no rewrite of stored scenes.** Instead of migrating `savedScenes` to new keys once, the stored form is a superset: a Sony scene is written with exactly the keys it always had (byte-identical JSON, same IDs, so `sceneRules` keep pointing at them), and older versions still read scenes this version saved. In memory a scene holds `noiseControl` (mode and level), the EQ preset and bands, and `extras` by setting id; Sony's ambient level, Focus on Voice, DSEE and Speak-to-Chat are extras behind their old accessors and JSON keys. Only what those keys can't say goes under new keys older versions ignore: `noiseMode` (a mode Sony lacks, e.g. adaptive), `noiseLevel` and `extras`. Tests decode today's JSON and pin the written form.
+- **Scenes on other brands.** `SceneHeadset` is what the scene logic and `SceneAutomationEngine` need from a headset: a Sony headset answers from its `SonyDeviceStatus` (unchanged rules), other brands from `HeadsetSnapshot` (`plan(for:)`: the noise mode at the scene's level or the mode's first option, a listed EQ preset, extras fitted to the headset). Band levels are applied on Sony only. A scene's summary names EQ presets with Sony's names, since a scene doesn't record its brand.
+- **URL scheme and Shortcuts.** `AutomationCommand` keeps `setSoundMode(SoundMode)`; on other brands it maps through `SoundMode.headsetSelection` (Ambient Sound → transparency) to the first option of that mode. `ambient/<n>` is Sony-only.
+- **⌥⌘A** cycles Sony's modes exactly as before, and other brands' `noiseControl.modes` in the driver's order (levels skipped).
+- **Not done:** the popover's now-playing row (Sony's lives on My Device, as before), Soundcore (not on main yet: it goes into `HeadsetController`'s factory and `HeadsetDiscovery.enabledBrands` like Nothing).
 
 ### What the popover and window need, for every brand
 
