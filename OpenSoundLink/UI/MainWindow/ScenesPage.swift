@@ -17,36 +17,15 @@ struct ScenesPage: View {
     @State private var sheet: SceneSheet?
     @State private var sceneToDelete: SoundScene?
 
+    private static let emptyMessage = "No scenes yet. Set the sound mode, equalizer, DSEE and Speak-to-Chat "
+        + "the way you like them, then save them as a scene. Scenes also appear in the menu bar."
+
     var body: some View {
         PageScaffold("Scenes", subtitle: "Sound settings saved under a name, applied in one click") {
             if !state.isDeviceConnected {
                 NotConnectedCard()
             }
-            Card("Saved Scenes") {
-                Button("Save Current Settings as a Scene…") { sheet = .save }
-                    .controlSize(.small)
-                    .disabled(!canSave)
-            } content: {
-                if scenes.scenes.isEmpty {
-                    Text("No scenes yet. Set the sound mode, equalizer, DSEE and Speak-to-Chat the way you "
-                         + "like them, then save them as a scene. Scenes also appear in the menu bar.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    RowStack {
-                        ForEach(Array(scenes.scenes.enumerated()), id: \.element.id) { index, scene in
-                            if index > 0 { RowDivider() }
-                            row(for: scene)
-                        }
-                    }
-                }
-                if let note = saveNote {
-                    Label(note, systemImage: "info.circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
+            savedScenesCard
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -73,6 +52,33 @@ struct ScenesPage: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("The headphones keep their current settings.")
+        }
+    }
+
+    private var savedScenesCard: some View {
+        Card("Saved Scenes") {
+            Button("Save Current Settings as a Scene…") { sheet = .save }
+                .controlSize(.small)
+                .disabled(!canSave)
+        } content: {
+            if scenes.scenes.isEmpty {
+                Text(Self.emptyMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                RowStack {
+                    ForEach(Array(scenes.scenes.enumerated()), id: \.element.id) { index, scene in
+                        if index > 0 { RowDivider() }
+                        row(for: scene)
+                    }
+                }
+            }
+            if let note = saveNote {
+                Label(note, systemImage: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
