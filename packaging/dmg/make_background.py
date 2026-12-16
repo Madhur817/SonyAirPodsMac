@@ -14,7 +14,8 @@ Symbols. Finder draws those labels in black in light mode and in white in
 dark mode, on top of this fixed picture, so the colour under the labels is a
 mid-tone that both read on; the script checks the contrast before writing.
 
-The icon positions here must match ICON_CENTRES in dmg_settings.py.
+The icon positions and size come from ICON_CENTRES and icon_size in
+dmg_settings.py.
 """
 
 from pathlib import Path
@@ -28,9 +29,18 @@ WIDTH, HEIGHT = 640, 400
 S = 4                            # supersampling over the @2x size
 OUT = Path(__file__).resolve().parent
 
-APP_CENTRE = (160, 168)          # = ICON_CENTRES in dmg_settings.py
-APPLICATIONS_CENTRE = (480, 168)
-ICON = 128                       # icon_size in dmg_settings.py
+
+
+def _layout():
+    """Icon centres and size from dmg_settings.py, so the two can't disagree."""
+    settings = {"defines": {"app": "App.app", "background": "", "icon": ""}}
+    path = OUT / "dmg_settings.py"
+    exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), settings, settings)
+    centres = list(settings["ICON_CENTRES"].values())  # the app first, then Applications
+    return centres[0], centres[1], settings["icon_size"]
+
+
+APP_CENTRE, APPLICATIONS_CENTRE, ICON = _layout()
 
 # Slate with a lavender tint (the app's accent is lavender), lighter at the
 # top. Relative luminance stays near 0.18 under the labels, where black and

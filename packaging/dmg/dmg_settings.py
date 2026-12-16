@@ -11,8 +11,8 @@ _app = defines["app"]  # noqa: F821 (provided by dmgbuild)
 _app_name = os.path.basename(_app.rstrip("/"))
 
 # The layout. Positions are icon centres in points from the top left of the
-# window's content; make_background.py draws the arrow and pads for the same
-# centres, so change both together.
+# window's content. make_background.py reads them to draw the arrow and pads:
+# rerun it after changing them and commit both PNGs.
 ICON_CENTRES = {
     _app_name: (160, 168),
     "Applications": (480, 168),
