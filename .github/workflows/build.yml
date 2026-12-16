@@ -59,16 +59,44 @@ jobs:
 
       - name: Package
         run: |
+          set -euo pipefail
           APP="build/Build/Products/Release/$APP_NAME.app"
           codesign --verify --deep --verbose=2 "$APP"
           lipo -archs "$APP/Contents/MacOS/$APP_NAME"
           ditto -c -k --keepParent "$APP" "$APP_NAME.zip"
+          # The same disk image a release publishes (window layout and all),
+          # built and checked on every push so it can be tried before a release.
+          packaging/dmg/make_dmg.sh "$APP" "$APP_NAME.dmg"
 
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.APP_NAME }}-app
-          path: ${{ env.APP_NAME }}.zip
+          path: |
+            ${{ env.APP_NAME }}.zip
+            ${{ env.APP_NAME }}.dmg
           retention-days: 30
+
+      - name: Check the Homebrew cask
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ENV_HINTS: '1'
+        run: |
+          set -euo pipefail
+          # Fill in the cask the release would publish, from this build's disk
+          # image, and lint it in a throwaway local tap as Homebrew would.
+          INFO="build/Build/Products/Release/$APP_NAME.app/Contents/Info.plist"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
+          SHA256=$(shasum -a 256 "$APP_NAME.dmg" | cut -d ' ' -f 1)
+          TOKEN=$(packaging/homebrew/render_cask.sh "$(plist CFBundleShortVersionString)" "$SHA256" \
+                    "$(plist CFBundleIdentifier)" "$GITHUB_REPOSITORY" cask)
+          cat "cask/$TOKEN.rb"
+          brew tap-new --no-git local/cask-check >/dev/null
+          TAP_DIR="$(brew --repository local/cask-check)"
+          mkdir -p "$TAP_DIR/Casks"
+          cp "cask/$TOKEN.rb" "$TAP_DIR/Casks/"
+          brew style --cask "local/cask-check/$TOKEN"
+          brew audit --cask --strict "local/cask-check/$TOKEN"
+          brew untap local/cask-check
 
       - uses: actions/upload-artifact@v6
         if: always()
