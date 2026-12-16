@@ -566,16 +566,6 @@ struct AboutPage: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section {
-                RowLabel("Open Sound Connect", detail: "Feature set and protocol notes (MIT)")
-                RowLabel("Gadgetbridge", detail: "Sony protocol research")
-                RowLabel("SonyHeadphonesClient (Plutoberth)", detail: "Protocol reference (MIT)")
-                RowLabel("libmdr", detail: "Protocol reference")
-            } header: {
-                Text("Thanks")
-            } footer: {
-                Text("Not affiliated with or endorsed by Sony. Sony and product names are trademarks of their owners.")
-            }
         }
     }
 }

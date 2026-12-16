@@ -143,5 +143,3 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 ## License
 
 [GPL-3.0](LICENSE).
-
-Not affiliated with or endorsed by Sony. Sony and the product names above are trademarks of their owners.
