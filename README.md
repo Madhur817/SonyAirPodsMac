@@ -2,7 +2,7 @@
 
 [![Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml/badge.svg)](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml)
 
-A free, open-source companion for wireless headphones on macOS 13 or later. No account and no cloud: it talks to your headphones over Bluetooth and nothing else.
+A free, open-source companion for wireless headphones on macOS 13 or later. No account and no cloud: it talks to your headphones over Bluetooth, and to GitHub only to check for updates.
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
@@ -17,13 +17,23 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
   - **Activity:** a live log of the Bluetooth traffic, to attach to bug reports
 - **Connected banner:** when the headset connects, a banner shows its battery and sound mode, then fades out after 3 s.
 - **⌥⌘A** cycles the sound modes from any app.
+- **Updates:** checks GitHub for a new release about once a day and installs it in place (you can turn that off).
 - Controls appear only when the headset reports them, so you don't see options your model lacks.
 
 ## Install
 
-No release has been published yet. Until then, either build it yourself (below) or download the latest build: open the newest successful run of [Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub).
+No release has been published yet. Until then, build it yourself (below) or download the latest build: open the newest successful run of [Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub).
 
-These builds are ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**. macOS then asks for Bluetooth access.
+Once releases are out:
+
+- **Homebrew:** `brew install --cask madhur817/tap/opensoundlink`
+- **By hand:** download `OpenSoundLink-<version>.zip` from [Releases](https://github.com/Madhur817/OpenSoundLink/releases), unzip it and move `OpenSoundLink.app` to Applications.
+
+The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway** (the Homebrew cask does this for you). macOS then asks for Bluetooth access.
+
+## Updates
+
+About once a day the app asks GitHub for the latest release: an anonymous request to `api.github.com` whose User-Agent is just the app's name and version. Apart from downloading an update, that's its only network traffic. When a newer version is out, **Settings → Updates** (and the menu bar popover) offer it: the app downloads the zip, checks it against the release's SHA-256, makes sure it's the same app (bundle identifier), newer and intact (code signature), replaces itself and relaunches. Turn off **Check for updates automatically** to stop the daily check; **Check Now** still works. If the app can't replace itself (it was opened from Downloads, or its folder isn't writable), it selects the new version in Finder for you to move into place. Because releases are ad-hoc signed, macOS may ask for Bluetooth access again after an update.
 
 ## Build from source
 
@@ -43,7 +53,11 @@ The protocol core has no Bluetooth dependency and builds as a standalone Swift p
 swift test                 # macOS or Linux, no Xcode needed
 ```
 
-In Xcode, the same tests run as the `OpenSoundLinkTests` target (⌘U).
+The updater's logic (version ordering, release JSON, asset and checksum selection, scheduling) is tested the same way, in `Tests/UpdateCoreTests`. In Xcode, all of these run as the `OpenSoundLinkTests` target (⌘U).
+
+## Releasing
+
+Push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the **Release** workflow with a version (tick **dry_run** to only build and package). It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.zip` and its `.sha256` with generated release notes. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without it, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
 
 ## Layout
 
@@ -56,9 +70,13 @@ OpenSoundLink/
 ├── Models/       SonyHeadphoneState.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift (3D model),
 │                 Theme.swift, VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
+├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
+│                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
 Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
+Tests/UpdateCoreTests/      updater logic tests
+packaging/homebrew/         cask template, filled in by the Release workflow
 ```
 
 ## How the connection works
