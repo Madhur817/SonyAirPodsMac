@@ -96,8 +96,19 @@ final class AutomationController: ObservableObject {
             .filter { !$0 }
             .sink { [weak self] _ in self?.engine.headsetDisconnected() }
             .store(in: &cancellables)
+        // A Sony headset's settings come from its full status, other brands'
+        // from the brand-neutral snapshot (HeadsetState.sceneHeadset).
         state.$status
-            .sink { [weak self] status in self?.engine.statusChanged(status, now: Date()) }
+            .sink { [weak self] status in
+                guard let self = self, self.state.isSony else { return }
+                self.engine.statusChanged(status, now: Date())
+            }
+            .store(in: &cancellables)
+        state.$snapshot
+            .sink { [weak self] snapshot in
+                guard let self = self, !self.state.isSony else { return }
+                self.engine.statusChanged(snapshot, now: Date())
+            }
             .store(in: &cancellables)
     }
 
@@ -128,9 +139,9 @@ final class AutomationController: ObservableObject {
     }
 
     /// The headset's settings, once it has reported them; nil without one.
-    private var currentStatus: SonyDeviceStatus? {
-        guard state.isDeviceConnected, state.protocolVersion != nil else { return nil }
-        return state.status
+    private var currentStatus: SceneHeadset? {
+        guard state.isDeviceConnected, state.hasReportedSettings else { return nil }
+        return state.sceneHeadset
     }
 
     private func apply(_ toApply: [SoundScene], reason: String) {
@@ -201,7 +212,7 @@ final class AutomationController: ObservableObject {
             guard let scene = scenes.library.scene(named: name) else {
                 return .failure(Failure(message: "There's no scene named “\(name)”."))
             }
-            guard !scene.settingsToApply(for: status).isEmpty else {
+            guard status.canApply(scene) else {
                 return .failure(Failure(message: "Nothing in “\(scene.name)” applies to these headphones."))
             }
             engine.manualChange()
@@ -213,14 +224,32 @@ final class AutomationController: ObservableObject {
                 return .failure(Failure(message: "No saved scene applies to these headphones."))
             }
             return .success("Applied “\(scene.name)”.")
+        case .setSoundMode(let mode) where !state.isSony:
+            // Other brands: the same mode in brand-neutral terms (Ambient
+            // Sound is transparency), at the first level the headset offers.
+            let wanted = mode.headsetSelection
+            guard let target = state.snapshot.noiseControl?.options.first(where: { $0.mode == wanted.mode }) else {
+                return .failure(Failure(message: "These headphones don't have \(wanted.mode.title)."))
+            }
+            engine.manualChange()
+            manager.ensureControlChannel()
+            manager.setNoiseControl(target)
+            return .success("Sound mode: \(target.mode.title).")
         case .setSoundMode(let mode):
-            guard status.soundControl.supportedModes.contains(mode) else {
+            guard state.status.soundControl.supportedModes.contains(mode) else {
                 return .failure(Failure(message: "These headphones don't have \(mode.displayName)."))
             }
             engine.manualChange()
             manager.ensureControlChannel()
             manager.setSoundMode(mode)
             return .success("Sound mode: \(mode.displayName).")
+        case .nextSoundMode where !state.isSony:
+            manager.ensureControlChannel()
+            guard let selection = manager.cycleNoiseControl() else {
+                return .failure(Failure(message: "These headphones have no sound modes to switch."))
+            }
+            engine.manualChange()
+            return .success("Sound mode: \(selection.mode.title).")
         case .nextSoundMode:
             manager.ensureControlChannel()
             guard let mode = manager.cycleSoundMode() else {
@@ -229,7 +258,8 @@ final class AutomationController: ObservableObject {
             engine.manualChange()
             return .success("Sound mode: \(mode.displayName).")
         case .setAmbientLevel(let level):
-            guard status.soundControl.supportedModes.contains(.ambientSound) else {
+            let status = state.status
+            guard state.isSony, status.soundControl.supportedModes.contains(.ambientSound) else {
                 return .failure(Failure(message: "These headphones don't have Ambient Sound."))
             }
             engine.manualChange()

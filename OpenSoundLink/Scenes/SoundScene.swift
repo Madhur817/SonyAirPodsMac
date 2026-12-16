@@ -7,6 +7,12 @@
 //  sends to a given headset, and how the list is stored (a JSON array in
 //  UserDefaults).
 //
+//  A scene is brand-neutral: a noise-control selection, an EQ preset (with
+//  band levels) and brand-specific extras by setting id ("sony.dsee"). The
+//  Sony settings keep their own accessors (`soundMode`, `ambientLevel`…) and
+//  their old JSON keys, so the stored form of a Sony scene is unchanged and
+//  older versions of the app still read it (see Coding).
+//
 //  Foundation-only: built with the protocol core in the HeadsetCore SwiftPM
 //  target and unit-tested there. SceneStore.swift publishes the list to the
 //  UI; SonyDeviceSession.apply(_:) sends a scene to the headset.
@@ -23,19 +29,17 @@ struct SoundScene: Identifiable, Equatable {
     var id: UUID
     var name: String
 
-    var soundMode: SoundMode?
-    /// 1…20. Saved only with Ambient Sound, the one mode that uses it.
-    var ambientLevel: Int?
-    /// Saved only with Ambient Sound.
-    var focusOnVoice: Bool?
+    /// Noise control: mode, and level on brands that have levels.
+    var noiseControl: HeadsetNoiseSelection?
     var equalizerPresetID: UInt8?
     /// Band levels (dB steps around 0) of a preset the user edits (Manual,
     /// Custom…). Fixed presets need only their ID.
     var equalizerBands: [Int]?
     /// Clear Bass, saved with the bands on headsets that have it.
     var clearBass: Int?
-    var dsee: Bool?
-    var speakToChat: Bool?
+    /// Brand-specific settings by `HeadsetSetting` id: Sony's ambient level,
+    /// Focus on Voice, DSEE and Speak-to-Chat, or another brand's extras.
+    var extras: [String: HeadsetSceneValue] = [:]
 
     /// Longer names don't fit a chip in the menu bar popover.
     static let maxNameLength = 32
@@ -56,8 +60,48 @@ struct SoundScene: Identifiable, Equatable {
         self.speakToChat = speakToChat
     }
 
+    // MARK: Sony settings
+
+    /// Sony's sound mode: the noise control without a level. nil for a mode
+    /// Sony doesn't have.
+    var soundMode: SoundMode? {
+        get { noiseControl.flatMap { SoundMode($0) } }
+        set { noiseControl = newValue?.headsetSelection }
+    }
+
+    /// 1…20. Saved only with Ambient Sound, the one mode that uses it.
+    var ambientLevel: Int? {
+        get { extras[SonySettingID.ambientLevel]?.number }
+        set { extras[SonySettingID.ambientLevel] = newValue.map(HeadsetSceneValue.number) }
+    }
+
+    /// Saved only with Ambient Sound.
+    var focusOnVoice: Bool? {
+        get { extras[SonySettingID.focusOnVoice]?.flag }
+        set { extras[SonySettingID.focusOnVoice] = newValue.map(HeadsetSceneValue.flag) }
+    }
+
+    var dsee: Bool? {
+        get { extras[SonySettingID.dsee]?.flag }
+        set { extras[SonySettingID.dsee] = newValue.map(HeadsetSceneValue.flag) }
+    }
+
+    var speakToChat: Bool? {
+        get { extras[SonySettingID.speakToChat]?.flag }
+        set { extras[SonySettingID.speakToChat] = newValue.map(HeadsetSceneValue.flag) }
+    }
+
+    /// The Sony settings that have their own accessors and JSON keys.
+    static let sonyExtraIDs: [String] = [SonySettingID.ambientLevel, SonySettingID.focusOnVoice,
+                                         SonySettingID.dsee, SonySettingID.speakToChat]
+
+    /// Extras of other brands (everything but the Sony ones above).
+    var otherExtras: [String: HeadsetSceneValue] {
+        extras.filter { !Self.sonyExtraIDs.contains($0.key) }
+    }
+
     /// Nothing to apply.
-    var isEmpty: Bool { settings.isEmpty }
+    var isEmpty: Bool { settings.isEmpty && noiseControl == nil && otherExtras.isEmpty }
 
     /// Presets whose band levels the user sets (Manual, Custom 1…3). The
     /// headset keeps their levels, which can change after the scene is saved,
@@ -72,6 +116,68 @@ struct SoundScene: Identifiable, Equatable {
         let trimmed = oneLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return String(trimmed.prefix(maxNameLength)).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - Extra values
+
+/// A stored value of a brand-specific setting.
+enum HeadsetSceneValue: Equatable, Codable {
+    case flag(Bool)
+    case number(Int)
+    /// A choice's option id.
+    case text(String)
+
+    var flag: Bool? { if case .flag(let value) = self { return value } else { return nil } }
+    var number: Int? { if case .number(let value) = self { return value } else { return nil } }
+    var text: String? { if case .text(let value) = self { return value } else { return nil } }
+
+    /// What a setting with `value` holds now, if a scene can save it.
+    init?(_ value: HeadsetSettingValue) {
+        switch value {
+        case .toggle(let on): self = .flag(on)
+        case .level(let number, _): self = .number(number)
+        case .choice(let id, _): self = .text(id)
+        case .action, .reading: return nil
+        }
+    }
+
+    /// The value to send to a setting that currently holds `current`, fitted
+    /// to it (a level clamped, an unknown option dropped). nil if the kinds
+    /// don't match.
+    func settingValue(fitting current: HeadsetSettingValue) -> HeadsetSettingValue? {
+        switch (self, current) {
+        case (.flag(let on), .toggle):
+            return .toggle(on)
+        case (.number(let number), .level(_, let range)):
+            return .level(min(max(number, range.lowerBound), range.upperBound), range: range)
+        case (.text(let id), .choice(_, let options)):
+            return options.contains { $0.id == id } ? .choice(id: id, options: options) : nil
+        default:
+            return nil
+        }
+    }
+
+    /// JSON true / 12 / "x". Bool is tried first: JSONDecoder doesn't read a
+    /// number as a Bool or a Bool as a number.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let value = try? container.decode(Bool.self) {
+            self = .flag(value)
+        } else if let value = try? container.decode(Int.self) {
+            self = .number(value)
+        } else {
+            self = .text(try container.decode(String.self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .flag(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .text(let value): try container.encode(value)
+        }
     }
 }
 
@@ -105,21 +211,21 @@ extension SoundScene {
     }
 
     /// The headset reports at least one setting a scene can hold.
-    static func canCapture(_ status: SonyDeviceStatus) -> Bool {
-        !SoundScene(name: "", capturing: status).isEmpty
+    static func canCapture(_ headset: SceneHeadset) -> Bool {
+        !headset.capturedScene(id: UUID(), name: "").isEmpty
     }
 
-    /// Takes the settings `status` reports and keeps the saved value of each
+    /// Takes the settings `headset` reports and keeps the saved value of each
     /// one it doesn't, so a scene used with two headsets keeps what only the
     /// other one has. The sound mode with its ambient level and Focus on
     /// Voice, and the preset with its band levels, are replaced as groups.
-    /// Returns false (and changes nothing) if `status` reports nothing.
+    /// Returns false (and changes nothing) if `headset` reports nothing.
     @discardableResult
-    mutating func capture(_ status: SonyDeviceStatus) -> Bool {
-        let current = SoundScene(id: id, name: name, capturing: status)
+    mutating func capture(_ headset: SceneHeadset) -> Bool {
+        let current = headset.capturedScene(id: id, name: name)
         guard !current.isEmpty else { return false }
-        if current.soundMode != nil {
-            soundMode = current.soundMode
+        if current.noiseControl != nil {
+            noiseControl = current.noiseControl
             ambientLevel = current.ambientLevel
             focusOnVoice = current.focusOnVoice
         }
@@ -130,6 +236,7 @@ extension SoundScene {
         }
         if let value = current.dsee { dsee = value }
         if let value = current.speakToChat { speakToChat = value }
+        for (key, value) in current.otherExtras { extras[key] = value }
         return true
     }
 
@@ -269,22 +376,135 @@ extension SoundScene {
     }
 }
 
-// MARK: - Other brands
+// MARK: - Headsets of any brand
+
+/// What scenes need from a connected headset: what it has now, and how a
+/// scene fits it. A Sony headset answers from its full status (the Sony
+/// rules above); any other brand from its brand-neutral snapshot.
+protocol SceneHeadset {
+    /// The settings the headset reports, as a scene.
+    func capturedScene(id: UUID, name: String) -> SoundScene
+    /// Applying `scene` would change something on this headset.
+    func canApply(_ scene: SoundScene) -> Bool
+    /// The headset already has everything applying `scene` would send.
+    func isActive(_ scene: SoundScene) -> Bool
+    /// "Noise Cancelling, DSEE": what the scene holds that the headset lacks.
+    func unavailableSummary(of scene: SoundScene) -> String?
+}
+
+extension SonyDeviceStatus: SceneHeadset {
+    func capturedScene(id: UUID, name: String) -> SoundScene { SoundScene(id: id, name: name, capturing: self) }
+    func canApply(_ scene: SoundScene) -> Bool { !scene.settingsToApply(for: self).isEmpty }
+    func isActive(_ scene: SoundScene) -> Bool { scene.isActive(on: self) }
+    func unavailableSummary(of scene: SoundScene) -> String? { scene.unavailableSummary(for: self) }
+}
+
+/// What applying a scene sends to a brand-neutral headset.
+struct HeadsetScenePlan: Equatable {
+    var noiseControl: HeadsetNoiseSelection?
+    var equalizerPresetID: UInt8?
+    /// Extras by id, fitted to the headset's settings, in the scene's key order.
+    var extras: [(id: String, value: HeadsetSettingValue)] = []
+    /// Titles of what the headset lacks.
+    var missing: [String] = []
+
+    var isEmpty: Bool { noiseControl == nil && equalizerPresetID == nil && extras.isEmpty }
+
+    static func == (a: HeadsetScenePlan, b: HeadsetScenePlan) -> Bool {
+        a.noiseControl == b.noiseControl && a.equalizerPresetID == b.equalizerPresetID
+            && a.extras.map(\.id) == b.extras.map(\.id) && a.extras.map(\.value) == b.extras.map(\.value)
+            && a.missing == b.missing
+    }
+}
+
+extension HeadsetSnapshot: SceneHeadset {
+
+    /// The noise mode, the EQ preset and the sound and voice extras the
+    /// headset reported (not its controls or device settings).
+    func capturedScene(id: UUID, name: String) -> SoundScene {
+        var scene = SoundScene(id: id, name: name)
+        scene.noiseControl = noiseControl?.current
+        scene.equalizerPresetID = equalizer?.currentID
+        for setting in extras where setting.page == .sound || setting.page == .voice {
+            if let value = HeadsetSceneValue(setting.value) { scene.extras[setting.id] = value }
+        }
+        return scene
+    }
+
+    /// What applying `scene` sends: the noise mode if offered (at the scene's
+    /// level, or the mode's first option when the scene has no level), the
+    /// EQ preset if listed, and each extra the headset has, fitted to it.
+    /// Band levels are Sony's (its session applies them).
+    func plan(for scene: SoundScene) -> HeadsetScenePlan {
+        var plan = HeadsetScenePlan()
+        if let wanted = scene.noiseControl {
+            let options = noiseControl?.options ?? []
+            if options.contains(wanted) {
+                plan.noiseControl = wanted
+            } else if wanted.level == nil, let first = options.first(where: { $0.mode == wanted.mode }) {
+                plan.noiseControl = first
+            } else {
+                plan.missing.append(wanted.title)
+            }
+        }
+        if let preset = scene.equalizerPresetID {
+            if let equalizer = equalizer, equalizer.presets.contains(where: { $0.id == preset }) {
+                plan.equalizerPresetID = preset
+            } else {
+                plan.missing.append("Equalizer")
+            }
+        }
+        for (key, value) in scene.extras.sorted(by: { $0.key < $1.key }) {
+            if let setting = extras.first(where: { $0.id == key }), let fitted = value.settingValue(fitting: setting.value) {
+                plan.extras.append((key, fitted))
+            } else {
+                plan.missing.append(extras.first { $0.id == key }?.title ?? SoundScene.extraTitle(key))
+            }
+        }
+        return plan
+    }
+
+    func canApply(_ scene: SoundScene) -> Bool { !plan(for: scene).isEmpty }
+
+    func isActive(_ scene: SoundScene) -> Bool {
+        let plan = self.plan(for: scene)
+        guard !plan.isEmpty else { return false }
+        if let wanted = plan.noiseControl, noiseControl?.current != wanted { return false }
+        if let preset = plan.equalizerPresetID, equalizer?.currentID != preset { return false }
+        for (key, value) in plan.extras where extras.first(where: { $0.id == key })?.value != value {
+            return false
+        }
+        return true
+    }
+
+    func unavailableSummary(of scene: SoundScene) -> String? {
+        let missing = plan(for: scene).missing
+        return missing.isEmpty ? nil : missing.joined(separator: ", ")
+    }
+}
 
 extension SoundScene {
 
     /// Applies the scene to a brand other than Sony (Sony's session has its
-    /// own `apply(_:)`): the sound mode and the EQ preset, if the headset
-    /// offers them. Sony's own settings (ambient level, DSEE…) are skipped.
+    /// own `apply(_:)`): what `HeadsetSnapshot.plan(for:)` says, through the
+    /// driver, so changes queue while its channel reopens.
     func apply(to driver: HeadsetDriver) {
-        let snapshot = driver.snapshot
-        if let selection = soundMode?.headsetSelection, let control = snapshot.noiseControl,
-           control.options.contains(selection) {
-            driver.setNoiseControl(selection)
-        }
-        if let preset = equalizerPresetID, let equalizer = snapshot.equalizer,
-           equalizer.presets.contains(where: { $0.id == preset }) {
-            driver.setEqualizerPreset(id: preset)
+        let plan = driver.snapshot.plan(for: self)
+        if let selection = plan.noiseControl { driver.setNoiseControl(selection) }
+        if let preset = plan.equalizerPresetID { driver.setEqualizerPreset(id: preset) }
+        for (key, value) in plan.extras { driver.set(settingID: key, value: value) }
+    }
+
+    /// A readable name for an extra the headset no longer lists.
+    static func extraTitle(_ id: String) -> String {
+        switch id {
+        case SonySettingID.ambientLevel: return "Ambient level"
+        case SonySettingID.focusOnVoice: return "Focus on Voice"
+        case SonySettingID.dsee: return "DSEE"
+        case SonySettingID.speakToChat: return "Speak-to-Chat"
+        default:
+            let last = id.split(separator: ".").last.map(String.init) ?? id
+            return last.prefix(1).uppercased() + last.dropFirst()
         }
     }
 }
@@ -297,10 +517,10 @@ extension SoundScene {
     var summary: String {
         var parts: [String] = []
         switch soundMode {
-        case .noiseCancelling?: parts.append(SoundMode.noiseCancelling.displayName)
+        case .noiseCancelling?: parts.append(noiseControl?.title ?? SoundMode.noiseCancelling.displayName)
         case .ambientSound?: parts.append(ambientLevel.map { "Ambient \($0)" } ?? SoundMode.ambientSound.displayName)
         case .off?: parts.append("Sound Mode Off")
-        case nil: break
+        case nil: if let selection = noiseControl { parts.append(selection.title) }
         }
         if focusOnVoice == true { parts.append("Focus on Voice") }
         if let preset = equalizerPresetID {
@@ -308,18 +528,35 @@ extension SoundScene {
         }
         if let enabled = dsee { parts.append(enabled ? "DSEE on" : "DSEE off") }
         if let enabled = speakToChat { parts.append(enabled ? "Speak-to-Chat on" : "Speak-to-Chat off") }
+        for (key, value) in otherExtras.sorted(by: { $0.key < $1.key }) {
+            let title = Self.extraTitle(key)
+            switch value {
+            case .flag(let on): parts.append("\(title) \(on ? "on" : "off")")
+            case .number(let number): parts.append("\(title) \(number)")
+            case .text: parts.append(title)
+            }
+        }
         return parts.isEmpty ? "No settings" : parts.joined(separator: " · ")
     }
 }
 
 // MARK: - Coding
 
+/// The stored form is the one from before brands other than Sony: a Sony
+/// scene is written with exactly the keys it always had (`soundMode`,
+/// `ambientLevel`, `focusOnVoice`, `equalizerPreset`, `equalizerBands`,
+/// `clearBass`, `dsee`, `speakToChat`), so scenes saved by any version read
+/// the same, and an older version still reads scenes saved by this one. What
+/// those keys can't say is added under new keys that older versions ignore:
+/// `noiseMode` (a mode Sony lacks), `noiseLevel` and `extras` (other
+/// brands' settings by id).
 extension SoundScene: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, soundMode, ambientLevel, focusOnVoice
         case equalizerPresetID = "equalizerPreset"
         case equalizerBands, clearBass, dsee, speakToChat
+        case noiseMode, noiseLevel, extras
     }
 
     /// Lenient: a value this version doesn't understand (a newer sound mode,
@@ -331,6 +568,18 @@ extension SoundScene: Codable {
         name = try container.decode(String.self, forKey: .name)
         if let raw = try? container.decodeIfPresent(String.self, forKey: .soundMode) {
             soundMode = SoundMode(rawValue: raw)
+        }
+        if let raw = try? container.decodeIfPresent(String.self, forKey: .noiseMode),
+           let mode = HeadsetNoiseMode(rawValue: raw) {
+            noiseControl = HeadsetNoiseSelection(mode)
+        }
+        if noiseControl != nil, let raw = try? container.decodeIfPresent(String.self, forKey: .noiseLevel) {
+            noiseControl?.level = HeadsetNoiseLevel(rawValue: raw)
+        }
+        if let stored = try? container.decodeIfPresent([String: LenientValue].self, forKey: .extras) {
+            for (key, value) in stored where !Self.sonyExtraIDs.contains(key) {
+                if let value = value.value { extras[key] = value }
+            }
         }
         ambientLevel = (try? container.decodeIfPresent(Int.self, forKey: .ambientLevel))
             .map(Self.clampedAmbientLevel)
@@ -347,7 +596,14 @@ extension SoundScene: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
-        try container.encodeIfPresent(soundMode?.rawValue, forKey: .soundMode)
+        if let selection = noiseControl {
+            if let mode = SoundMode(selection) {
+                try container.encode(mode.rawValue, forKey: .soundMode)
+            } else {
+                try container.encode(selection.mode.rawValue, forKey: .noiseMode)
+            }
+            try container.encodeIfPresent(selection.level?.rawValue, forKey: .noiseLevel)
+        }
         try container.encodeIfPresent(ambientLevel, forKey: .ambientLevel)
         try container.encodeIfPresent(focusOnVoice, forKey: .focusOnVoice)
         try container.encodeIfPresent(equalizerPresetID, forKey: .equalizerPresetID)
@@ -355,6 +611,16 @@ extension SoundScene: Codable {
         try container.encodeIfPresent(clearBass, forKey: .clearBass)
         try container.encodeIfPresent(dsee, forKey: .dsee)
         try container.encodeIfPresent(speakToChat, forKey: .speakToChat)
+        let others = otherExtras
+        if !others.isEmpty { try container.encode(others, forKey: .extras) }
+    }
+
+    /// One extra, or nil if it isn't a value this version can read.
+    private struct LenientValue: Decodable {
+        let value: HeadsetSceneValue?
+        init(from decoder: Decoder) throws {
+            value = try? HeadsetSceneValue(from: decoder)
+        }
     }
 }
 
@@ -384,22 +650,22 @@ struct SceneLibrary: Equatable {
 
     // MARK: Editing
 
-    /// Saves what `status` reports as a new scene at the end of the list.
+    /// Saves what the headset reports as a new scene at the end of the list.
     /// nil if the name is blank or the headset reports nothing to save.
     @discardableResult
-    mutating func add(named name: String, capturing status: SonyDeviceStatus, id: UUID = UUID()) -> SoundScene? {
+    mutating func add(named name: String, capturing headset: SceneHeadset, id: UUID = UUID()) -> SoundScene? {
         guard let name = SoundScene.normalizedName(name) else { return nil }
-        let scene = SoundScene(id: id, name: name, capturing: status)
+        let scene = headset.capturedScene(id: id, name: name)
         guard !scene.isEmpty else { return nil }
         scenes.append(scene)
         return scene
     }
 
-    /// Updates a scene from what `status` reports (see `SoundScene.capture`).
+    /// Updates a scene from what the headset reports (see `SoundScene.capture`).
     @discardableResult
-    mutating func update(_ id: UUID, capturing status: SonyDeviceStatus) -> Bool {
+    mutating func update(_ id: UUID, capturing headset: SceneHeadset) -> Bool {
         guard let index = scenes.firstIndex(where: { $0.id == id }) else { return false }
-        return scenes[index].capture(status)
+        return scenes[index].capture(headset)
     }
 
     @discardableResult

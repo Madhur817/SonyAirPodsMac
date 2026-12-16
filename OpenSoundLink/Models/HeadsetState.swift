@@ -155,6 +155,20 @@ final class HeadsetState: ObservableObject {
         return function.title
     }
 
+    // MARK: Scenes
+
+    /// What scenes save from and fit to: the Sony status for a Sony headset,
+    /// else the brand-neutral snapshot.
+    var sceneHeadset: SceneHeadset { isSony ? status : snapshot }
+
+    /// The headset has reported its settings at least once on this
+    /// connection (Sony: the protocol version is known).
+    var hasReportedSettings: Bool {
+        if isSony { return protocolVersion != nil }
+        return snapshot.isHandshakeComplete || snapshot.noiseControl?.current != nil
+            || snapshot.equalizer?.currentID != nil
+    }
+
     // MARK: Adaptive sound, listening mode, playback, wearing
     // (all from `status`; nil = the headset didn't report it, so hidden)
 

@@ -52,11 +52,11 @@ struct ScenesPage: View {
             switch sheet {
             case .save:
                 SceneNameSheet(title: "Save as a Scene",
-                               detail: SoundScene(name: "", capturing: state.status).summary,
+                               detail: state.sceneHeadset.capturedScene(id: UUID(), name: "").summary,
                                confirmTitle: "Save",
                                initialName: scenes.suggestedName,
                                isEnabled: canSave) { name in
-                    scenes.saveScene(named: name, from: state.status)
+                    scenes.saveScene(named: name, from: state.sceneHeadset)
                 }
             case .rename(let scene):
                 SceneNameSheet(title: "Rename Scene", detail: nil, confirmTitle: "Rename",
@@ -78,26 +78,27 @@ struct ScenesPage: View {
 
     private func row(for scene: SoundScene) -> some View {
         let connected = state.isDeviceConnected
+        let headset = state.sceneHeadset
         return SceneRow(scene: scene,
-                        isActive: connected && scene.isActive(on: state.status),
-                        unavailable: connected ? scene.unavailableSummary(for: state.status) : nil,
-                        canApply: connected && !scene.settingsToApply(for: state.status).isEmpty,
+                        isActive: connected && headset.isActive(scene),
+                        unavailable: connected ? headset.unavailableSummary(of: scene) : nil,
+                        canApply: connected && headset.canApply(scene),
                         canUpdate: canSave,
                         onApply: { manager.applyScene(scene) },
-                        onUpdate: { scenes.updateScene(scene.id, from: state.status) },
+                        onUpdate: { scenes.updateScene(scene.id, from: state.sceneHeadset) },
                         onRename: { sheet = .rename(scene) },
                         onDelete: { sceneToDelete = scene })
     }
 
     /// Saving needs a headset that has reported at least one setting.
     private var canSave: Bool {
-        state.isDeviceConnected && state.protocolVersion != nil && SoundScene.canCapture(state.status)
+        state.isDeviceConnected && state.hasReportedSettings && SoundScene.canCapture(state.sceneHeadset)
     }
 
     /// What a new scene would keep, or why saving is off.
     private var saveDetail: String {
-        if canSave { return SoundScene(name: "", capturing: state.status).summary }
-        if state.protocolVersion == nil { return "Reading the headphones' settings…" }
+        if canSave { return state.sceneHeadset.capturedScene(id: UUID(), name: "").summary }
+        if !state.hasReportedSettings { return "Reading the headphones' settings…" }
         return "These headphones don't report any setting a scene can save."
     }
 }

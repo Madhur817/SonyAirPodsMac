@@ -250,8 +250,8 @@ struct MenuBarPopoverView: View {
     }
 
     private func sceneRow(_ scene: SoundScene) -> some View {
-        let isActive = scene.isActive(on: state.status)
-        let canApply = !scene.settingsToApply(for: state.status).isEmpty
+        let isActive = state.sceneHeadset.isActive(scene)
+        let canApply = state.sceneHeadset.canApply(scene)
         return Button {
             manager.applyScene(scene)
         } label: {

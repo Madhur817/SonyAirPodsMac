@@ -86,6 +86,25 @@ enum HeadsetNoiseMode: String, Equatable, CaseIterable {
     case transparency
     /// The buds pick between noise cancelling and transparency themselves.
     case adaptive
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .noiseCancelling: return "Noise Cancelling"
+        case .transparency: return "Transparency"
+        case .adaptive: return "Adaptive"
+        }
+    }
+
+    /// SF Symbol for the mode's pill.
+    var symbolName: String {
+        switch self {
+        case .off: return "circle.slash"
+        case .noiseCancelling: return "person.wave.2.fill"
+        case .transparency: return "ear.fill"
+        case .adaptive: return "waveform.circle.fill"
+        }
+    }
 }
 
 /// A strength of noise cancelling, for brands that name levels.
@@ -95,6 +114,15 @@ enum HeadsetNoiseLevel: String, Equatable, CaseIterable {
     case deep
     /// The buds choose the level (OnePlus "Smart", realme "Intelligent").
     case automatic
+
+    var title: String {
+        switch self {
+        case .light: return "Light"
+        case .medium: return "Medium"
+        case .deep: return "Deep"
+        case .automatic: return "Auto"
+        }
+    }
 }
 
 /// One choice the UI can offer: a mode, optionally at a level.
@@ -105,6 +133,11 @@ struct HeadsetNoiseSelection: Equatable, Hashable {
     init(_ mode: HeadsetNoiseMode, level: HeadsetNoiseLevel? = nil) {
         self.mode = mode
         self.level = level
+    }
+
+    /// "Noise Cancelling (Deep)".
+    var title: String {
+        level.map { "\(mode.title) (\($0.title))" } ?? mode.title
     }
 
     static let off = HeadsetNoiseSelection(.off)

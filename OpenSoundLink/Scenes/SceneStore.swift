@@ -29,12 +29,12 @@ final class SceneStore: ObservableObject {
     /// Saves what the headset reports as a new scene. nil if the name is
     /// blank or there's nothing to save.
     @discardableResult
-    func saveScene(named name: String, from status: SonyDeviceStatus) -> SoundScene? {
-        edit { $0.add(named: name, capturing: status) }
+    func saveScene(named name: String, from headset: SceneHeadset) -> SoundScene? {
+        edit { $0.add(named: name, capturing: headset) }
     }
 
-    func updateScene(_ id: UUID, from status: SonyDeviceStatus) {
-        edit { $0.update(id, capturing: status) }
+    func updateScene(_ id: UUID, from headset: SceneHeadset) {
+        edit { $0.update(id, capturing: headset) }
     }
 
     func renameScene(_ id: UUID, to name: String) {

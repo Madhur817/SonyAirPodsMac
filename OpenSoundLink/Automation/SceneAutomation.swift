@@ -406,7 +406,7 @@ struct SceneAutomationEngine {
     // MARK: Events
 
     /// A headset finished connecting. `status` is what it reports.
-    mutating func headsetReady(address: String, name: String, status: SonyDeviceStatus, scenes: [SoundScene],
+    mutating func headsetReady(address: String, name: String, status: SceneHeadset, scenes: [SoundScene],
                                frontmostApp: String?, now: Date) -> [SoundScene] {
         pendingLeave = nil
         var result: [SoundScene] = []
@@ -441,7 +441,7 @@ struct SceneAutomationEngine {
 
     /// Another app came to the front. `status` is nil while no headset is
     /// connected.
-    mutating func frontmostAppChanged(to bundleID: String?, status: SonyDeviceStatus?, scenes: [SoundScene],
+    mutating func frontmostAppChanged(to bundleID: String?, status: SceneHeadset?, scenes: [SoundScene],
                                       now: Date) -> [SoundScene] {
         let previousRuleID = activeAppRuleID
         let next = appRule(for: bundleID)
@@ -474,7 +474,7 @@ struct SceneAutomationEngine {
     /// The clock moved from `from` to `to` (a timer tick or a wake from
     /// sleep). Returns the scene of the schedule rule that came round last
     /// in that span, if any; nil `status` (no headset) applies nothing.
-    mutating func clockAdvanced(from: Date, to: Date, calendar: Calendar, status: SonyDeviceStatus?,
+    mutating func clockAdvanced(from: Date, to: Date, calendar: Calendar, status: SceneHeadset?,
                                 scenes: [SoundScene]) -> [SoundScene] {
         guard to > from else { return [] }
         var best: (time: Date, scene: SoundScene)?
@@ -493,9 +493,9 @@ struct SceneAutomationEngine {
 
     /// The headset's settings changed. If they left what the last automatic
     /// change set, that's a manual change: leaving the app keeps it.
-    mutating func statusChanged(_ status: SonyDeviceStatus, now: Date) {
+    mutating func statusChanged(_ status: SceneHeadset, now: Date) {
         guard let applied = lastAutomatic else { return }
-        if applied.isActive(on: status) {
+        if status.isActive(applied) {
             lastAutomaticConfirmed = true
             return
         }
@@ -527,8 +527,8 @@ struct SceneAutomationEngine {
         scenes.first { $0.id == id && !$0.isEmpty }
     }
 
-    private func capture(_ status: SonyDeviceStatus, app: AppTrigger) -> SoundScene {
-        SoundScene(name: "Before \(app.appName)", capturing: status)
+    private func capture(_ status: SceneHeadset, app: AppTrigger) -> SoundScene {
+        status.capturedScene(id: UUID(), name: "Before \(app.appName)")
     }
 
     private func leaveScene(for app: AppTrigger, before: SoundScene, scenes: [SoundScene]) -> SoundScene? {
@@ -554,10 +554,10 @@ extension SceneLibrary {
     /// The scene a "next scene" shortcut applies: the one after the scene the
     /// headset is in (or after `lastCycled` if none matches), skipping scenes
     /// with nothing for this headset. nil if no scene applies.
-    func sceneToCycle(from status: SonyDeviceStatus, lastCycled: UUID?) -> SoundScene? {
-        let usable = scenes.filter { !$0.settingsToApply(for: status).isEmpty }
+    func sceneToCycle(from status: SceneHeadset, lastCycled: UUID?) -> SoundScene? {
+        let usable = scenes.filter { status.canApply($0) }
         guard !usable.isEmpty else { return nil }
-        let current = usable.firstIndex { $0.isActive(on: status) }
+        let current = usable.firstIndex { status.isActive($0) }
             ?? usable.firstIndex { $0.id == lastCycled }
         guard let index = current else { return usable[0] }
         return usable[(index + 1) % usable.count]
