@@ -21,8 +21,11 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
   - **Connections:** the devices the headset is paired with (connect, disconnect, choose which one plays audio), keep audio on this Mac, pairing mode
   - **Activity:** a live log of the Bluetooth traffic, to attach to bug reports
 - **Scenes:** save the current sound settings under a name (sound mode and ambient level, EQ preset or your own band levels, DSEE, Speak-to-Chat) and switch between scenes in one click, on the Scenes page or from the menu bar popover. A scene keeps only what your headset reports, and applying it to other headphones skips what they lack.
+- **Scene rules:** apply a scene automatically when headphones connect (any, or a particular pair), when an app comes to the front (say, a voice scene for Zoom; when you switch away it goes back to the settings from before, keeps them, or applies another scene, as you choose), or at a time of day on chosen weekdays. A change you make yourself wins until the next rule fires. Rules show no banner.
 - **Connected banner:** when the headset connects, a banner shows its battery and sound mode, then fades out after 3 s.
-- **⌥⌘A** cycles the sound modes from any app.
+- **⌥⌘A** cycles the sound modes from any app, **⌃⌥⌘S** the saved scenes.
+- **URL scheme** for Raycast, Alfred or Shortcuts' Open URL: `opensoundlink://scene/<name>` (or `scene/next`), `opensoundlink://mode/noise-cancelling` (`ambient`, `off`, `next`), `opensoundlink://ambient/<1-20>`. Anything else is ignored.
+- **Shortcuts actions:** Apply Scene, Set Sound Mode and Get Battery Levels. They run in the background; Shortcuts starts the app if it isn't running.
 - **Updates:** checks GitHub for a new release about once a day and installs it in place (you can turn that off).
 - Controls appear only when the headset reports them, so you don't see options your model lacks.
 
@@ -54,7 +57,7 @@ Choose your signing team under *Signing & Capabilities*, then Run. The app isn't
 
 ## Tests
 
-The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), and scenes (what a scene saves and sends, and how scenes are stored). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
+The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), scenes (what a scene saves and sends, and how scenes are stored), and scene automation (rule storage, matching, schedules, what each trigger applies and when a manual change wins, the URL scheme). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
@@ -72,6 +75,9 @@ First add `packaging/release-notes/<version>.md` saying what's new: the in-app u
 OpenSoundLink/
 ├── App/          OpenSoundLinkApp.swift (@main), AppDelegate.swift (status item, popover, HUD panel),
 │                 MainWindowController.swift
+├── Automation/   SceneAutomation.swift (scene rules and their decisions; Foundation-only), AutomationURL.swift
+│                 (URL scheme; Foundation-only), AutomationController.swift (runs them), SceneRulesSection.swift,
+│                 ShortcutsActions.swift (App Intents)
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
 │                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift
@@ -83,7 +89,7 @@ OpenSoundLink/
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its decisions)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol, session and scene tests, FakeSonyHeadset (TestSupport.swift)
+Tests/OpenSoundLinkTests/   protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbuild); make_background.py draws its window's background
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
