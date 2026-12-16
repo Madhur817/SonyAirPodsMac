@@ -27,6 +27,7 @@ enum OPPOCommand {
     static let wearing: UInt16 = 0x0109            // → [00] <count> (<part> <state>)… [§13]
     static let noiseControlQuery: UInt16 = 0x010C  // 01 01 → 00 01 01 <mode mask LE> [§14]
     static let equalizerQuery: UInt16 = 0x010F     // → 00 <preset id> [§17]
+    static let featureQuery: UInt16 = 0x010D       // <count> <ids> → 00 <count> (<id> <value>)… [§16]
 
     static let offeredEvents: UInt16 = 0x0200      // → 00 <count> <codes> [§8]
     static let subscribeOne: UInt16 = 0x0201       // <code> [§8]
@@ -35,6 +36,7 @@ enum OPPOCommand {
 
     static let noiseControlSet: UInt16 = 0x0404    // 01 01 <mask LE> → 84 04 <status> [§14]
     static let equalizerSet: UInt16 = 0x0406       // <preset id> → 84 06 <status> [§17]
+    static let featureSet: UInt16 = 0x0403         // <id> <01|00> → 84 03 <status> [§16]
 
     // Requests from the buds that must be answered [§11].
     static let timeRequest: UInt16 = 0x0500
@@ -43,6 +45,8 @@ enum OPPOCommand {
     static let spatialModeRequest: UInt16 = 0x051D
     /// The buds report an EQ change (no answer expected) [§10].
     static let equalizerChanged: UInt16 = 0x0504
+    /// The buds report changed switches: `<count> (<id> <value>)…` [§10].
+    static let featureChanged: UInt16 = 0x0503
 
     /// Commands every model accepts, whatever its bitmap says. [§5]
     static let alwaysEnabled: Set<UInt16> = [0x0100, 0x0101, 0x0102, 0x0103, 0x0104,
@@ -53,6 +57,7 @@ enum OPPOCommand {
         firmware: 0,
         battery: 1,
         wearing: 4,
+        featureSet: 7,
         noiseControlQuery: 8, noiseControlSet: 8,
         equalizerQuery: 10, equalizerSet: 10,
         subscribe: 22,
@@ -68,9 +73,19 @@ enum OPPOEvent {
     static let wearing: UInt8 = 0x02
     static let noiseControl: UInt8 = 0x03
     static let fitTest: UInt8 = 0x04
+    static let gameMode: UInt8 = 0x05
     static let hearingTest: UInt8 = 0x08
     static let personalisedANC: UInt8 = 0x0B
     static let connectedDevicesInfo: UInt8 = 0xF2
+}
+
+/// Feature switch ids for `0x010D` / `0x0403` / `0x0503`. [§16]
+enum OPPOFeature {
+    /// Asked first in every status read; the vendor app ignores the value.
+    static let firstQueried: UInt8 = 0x05
+    /// Game mode; the apps call it Low latency mode. Not on models whose
+    /// bitmap has `0x0423` (they use `28`); none of ours does.
+    static let lowLatency: UInt8 = 0x06
 }
 
 /// Status byte of a write reply. 00 = accepted (not proof it was applied:
@@ -163,6 +178,17 @@ enum OPPORequest {
 
     /// `0406 <preset id>`. [§17]
     static func setEqualizerPreset(_ id: UInt8) -> (UInt16, [UInt8]) { (OPPOCommand.equalizerSet, [id]) }
+
+    /// `010D <count> <ids>`: read feature switches. Keep the list short: a
+    /// long one drops some links (Enco Buds2). [§16]
+    static func features(_ ids: [UInt8]) -> (UInt16, [UInt8]) {
+        (OPPOCommand.featureQuery, [UInt8(ids.count)] + ids)
+    }
+
+    /// `0403 <id> <01|00>`: set a feature switch. [§16]
+    static func setFeature(_ id: UInt8, on: Bool) -> (UInt16, [UInt8]) {
+        (OPPOCommand.featureSet, [id, on ? 0x01 : 0x00])
+    }
 }
 
 // MARK: - Replies and pushes
@@ -283,6 +309,28 @@ enum OPPOReply {
         return versions.isEmpty ? text : versions.joined(separator: ".")
     }
 
+    /// Feature switches from `0x810D` (`00 <count> (<id> <value>)…`). [§16]
+    static func features(reply payload: [UInt8]) -> [(id: UInt8, value: UInt8)]? {
+        guard payload.first == 0x00 else { return nil }
+        return features(list: Array(payload.dropFirst()))
+    }
+
+    /// Feature switches from a `0x0503` report (`<count> (<id> <value>)…`,
+    /// sometimes with one extra byte after the last pair). [§10]
+    static func features(list: [UInt8]) -> [(id: UInt8, value: UInt8)]? {
+        guard let count = list.first, list.count >= 1 + 2 * Int(count) else { return nil }
+        return (0..<Int(count)).map { (list[1 + 2 * $0], list[2 + 2 * $0]) }
+    }
+
+    /// Game mode from push 05: `<state>`; on four OPPO ids `<x> <x> <state>`. [§10, §21.9]
+    static func gameMode(push body: [UInt8], productID: String?) -> Bool? {
+        let threeByte: Set<String> = ["062410", "062810", "063010", "063410"]
+        if let id = productID, threeByte.contains(id) {
+            return body.count >= 3 ? body[2] != 0 : nil
+        }
+        return body.first.map { $0 != 0 }
+    }
+
     /// Status byte of a write reply (`84xx <status> …`).
     static func writeStatus(_ payload: [UInt8]) -> UInt8? { payload.first }
 
@@ -290,6 +338,56 @@ enum OPPOReply {
         var value: UInt32 = 0
         for (i, byte) in bytes.enumerated() { value |= UInt32(byte) << UInt32(8 * i) }
         return value
+    }
+}
+
+// MARK: - Readable diagnostics
+
+/// Turns what the buds report into Activity-log text, so an owner's Copy
+/// Diagnostics tells us what a model has (docs/multi-brand.md section 5).
+enum OPPODescribe {
+    /// Bitmap bits and the commands they enable. [§5]
+    static let bitNames: [Int: String] = [
+        0: "0105 firmware", 1: "0106 battery", 2: "0107", 3: "0108/0401 gestures", 4: "0109 wearing",
+        5: "0400 find", 6: "0402", 7: "0403 feature switches", 8: "010C/0404 noise control",
+        9: "0405 fit test", 10: "010F/0406 EQ", 11: "0407", 13: "0408", 14: "0409", 17: "0114 codec",
+        19: "040D hearing test", 20: "040F", 21: "0410", 22: "0205 subscribe", 23: "0F00",
+        25: "0411", 26: "0412 personalised ANC", 27: "0413 dual connection", 29: "040B", 30: "0415"
+    ]
+
+    static let eventNames: [UInt8: String] = [
+        0x01: "battery", 0x02: "wearing", 0x03: "noise control", 0x04: "fit test", 0x05: "game mode",
+        0x06: "dual connection devices", 0x08: "hearing test", 0x0B: "personalised ANC",
+        0x0D: "related device", 0x0F: "public event", 0xF1: "gesture", 0xF2: "connected devices"
+    ]
+
+    static let featureNames: [UInt8: String] = [
+        0x04: "wear detection", 0x05: "unknown", 0x06: "low latency", 0x07: "party mode",
+        0x08: "auto-answer", 0x09: "enhance voices", 0x0B: "hearing profile", 0x11: "dual connection",
+        0x18: "Hi-Res", 0x1A: "wind noise", 0x1B: "3D sound", 0x1D: "bass boost (BassWave)",
+        0x26: "find phone", 0x28: "game mode main switch", 0x36: "virtual bass"
+    ]
+
+    static func bitmap(_ map: OPPOCommandBitmap) -> String {
+        let bits = (0..<(map.bytes.count * 8)).filter { map.isSet($0) }
+        let named = bits.map { bit in bitNames[bit].map { "\(bit) \($0)" } ?? "\(bit)" }
+        return "command bitmap " + hex(map.bytes) + "; bits set: " + (named.isEmpty ? "none" : named.joined(separator: ", "))
+    }
+
+    static func events(_ codes: [UInt8]) -> String {
+        "offered events: " + (codes.isEmpty ? "none" : codes.map { code in
+            String(format: "%02X", code) + (eventNames[code].map { " \($0)" } ?? "")
+        }.joined(separator: ", "))
+    }
+
+    static func features(_ pairs: [(id: UInt8, value: UInt8)]) -> String {
+        "feature switches: " + (pairs.isEmpty ? "none" : pairs.map { pair in
+            String(format: "%02X=%02X", pair.id, pair.value) + (featureNames[pair.id].map { " (\($0))" } ?? "")
+        }.joined(separator: ", "))
+    }
+
+    static func hex(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }
 

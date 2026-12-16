@@ -73,6 +73,13 @@ final class FakeOPPOBuds: HeadsetTransport {
         var asksForTime = false
         /// Never answer these commands (silent firmware).
         var silentCommands: Set<UInt16> = []
+        /// Feature switches the buds have (`0x010D` / `0x0403`), id → value.
+        var features: [UInt8: UInt8] = [0x05: 0x00, 0x06: 0x00]
+        /// Status of a `0x0403` write (00 accepted).
+        var featureWriteStatus: UInt8 = 0x00
+        /// After an accepted game-mode write, push `05 <state>` (most models;
+        /// T110 / T300 / T310 don't).
+        var pushesGameMode = false
     }
 
     var config: Config
@@ -160,6 +167,24 @@ final class FakeOPPOBuds: HeadsetTransport {
         outbox.append(push([0x01, UInt8(list.count / 2)] + list))
     }
 
+    /// The buds report an EQ change (`0x0504 <id>`), e.g. picked in realme Link.
+    func pushEqualizerChanged(_ id: UInt8) {
+        config.equalizerID = id
+        outbox.append(OPPOFrame(command: 0x0504, sequence: 0xFF, payload: [id]).encoded())
+    }
+
+    /// A `0x0503` switch report (a gesture or another app changed it).
+    func pushFeatures(_ pairs: [(UInt8, UInt8)]) {
+        for (id, value) in pairs { config.features[id] = value }
+        outbox.append(OPPOFrame(command: 0x0503, sequence: 0xFF,
+                                payload: [UInt8(pairs.count)] + pairs.flatMap { [$0.0, $0.1] }).encoded())
+    }
+
+    func pushGameMode(_ on: Bool) {
+        config.features[0x06] = on ? 1 : 0
+        outbox.append(push([0x05, on ? 1 : 0]))
+    }
+
     func sentCommands() -> [UInt16] { received.map { $0.command } }
 
     func sent(_ command: UInt16) -> [OPPOFrame] { received.filter { $0.command == command } }
@@ -209,6 +234,19 @@ final class FakeOPPOBuds: HeadsetTransport {
             reply(frame, [0x00, 0x01, 0x01] + le(noiseMask))
         case 0x010F:
             reply(frame, [0x00, config.equalizerID])
+        case 0x010D:
+            // `<count> <ids>` → `00 <count> (<id> <value>)…`, only ids it has.
+            let ids = frame.payload.dropFirst().filter { config.features[$0] != nil }
+            reply(frame, [0x00, UInt8(ids.count)] + ids.flatMap { [$0, config.features[$0]!] })
+        case 0x0403:
+            guard frame.payload.count == 2, config.features[frame.payload[0]] != nil else {
+                reply(frame, [0x01])
+                return
+            }
+            reply(frame, [config.featureWriteStatus])
+            guard config.featureWriteStatus == 0x00 else { return }
+            config.features[frame.payload[0]] = frame.payload[1]
+            if config.pushesGameMode, frame.payload[0] == 0x06 { outbox.append(push([0x05, frame.payload[1]])) }
         case 0x0404:
             guard config.budInEar else { reply(frame, [0x0E]); return }
             let maskBytes = frame.payload.dropFirst(2)

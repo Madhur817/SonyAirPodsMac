@@ -265,6 +265,118 @@ final class OPPOModelTests: XCTestCase {
         XCTAssertEqual(model.noiseOption(forReport: 0x02)?.selection, .transparency)
     }
 
+    // MARK: Feature switches (low latency) [QuickBuds §10, §16]
+
+    func testFeaturePayloads() {
+        XCTAssertTrue(OPPORequest.features([0x05, 0x06]) == (0x010D, [0x02, 0x05, 0x06]))
+        XCTAssertTrue(OPPORequest.setFeature(0x06, on: true) == (0x0403, [0x06, 0x01]))
+        XCTAssertTrue(OPPORequest.setFeature(0x06, on: false) == (0x0403, [0x06, 0x00]))
+        XCTAssertEqual(OPPODeviceSession.featureQueryIDs, [0x05, 0x06], "T110 statusQuery 05 06")
+    }
+
+    func testFeatureReplyAndReportDecoders() {
+        let reply = OPPOReply.features(reply: [0x00, 0x02, 0x05, 0x00, 0x06, 0x01])
+        XCTAssertEqual(reply?.map { $0.id }, [0x05, 0x06])
+        XCTAssertEqual(reply?.map { $0.value }, [0x00, 0x01])
+        XCTAssertEqual(OPPOReply.features(reply: [0x00, 0x00])?.count, 0, "no ids: no switches")
+        XCTAssertNil(OPPOReply.features(reply: [0x01, 0x01, 0x06, 0x01]), "status byte must be 00")
+        XCTAssertNil(OPPOReply.features(reply: [0x00, 0x02, 0x06, 0x01]), "too short for its count")
+        // 0x0503 report: count first, one extra byte after the last pair is allowed.
+        let report = OPPOReply.features(list: [0x01, 0x06, 0x01, 0xAA])
+        XCTAssertEqual(report?.first?.id, 0x06)
+        XCTAssertEqual(report?.first?.value, 0x01)
+        XCTAssertNil(OPPOReply.features(list: []))
+    }
+
+    func testGameModePush() {
+        XCTAssertEqual(OPPOReply.gameMode(push: [0x01], productID: "062812"), true)
+        XCTAssertEqual(OPPOReply.gameMode(push: [0x00], productID: nil), false)
+        XCTAssertEqual(OPPOReply.gameMode(push: [0x00, 0x00, 0x01], productID: "062810"), true, "state in byte 3")
+        XCTAssertNil(OPPOReply.gameMode(push: [0x01], productID: "063410"))
+        XCTAssertNil(OPPOReply.gameMode(push: [], productID: "062812"))
+    }
+
+    func testFeatureSetIsGatedByBitmapBitSeven() {
+        XCTAssertTrue(OPPOCommandBitmap(bytes: [0x80]).allows(OPPOCommand.featureSet))
+        XCTAssertFalse(OPPOCommandBitmap(bytes: [0x7F]).allows(OPPOCommand.featureSet))
+        XCTAssertTrue(OPPOCommandBitmap(bytes: []).allows(OPPOCommand.featureQuery), "0x010D is always enabled")
+    }
+
+    func testReadableDiagnostics() {
+        XCTAssertEqual(OPPODescribe.bitmap(OPPOCommandBitmap(bytes: [0x93, 0x04])),
+                       "command bitmap 93 04; bits set: 0 0105 firmware, 1 0106 battery, 4 0109 wearing, "
+                       + "7 0403 feature switches, 10 010F/0406 EQ")
+        XCTAssertEqual(OPPODescribe.bitmap(OPPOCommandBitmap(bytes: [0x00])), "command bitmap 00; bits set: none")
+        XCTAssertEqual(OPPODescribe.events([0x01, 0x05, 0xF3]), "offered events: 01 battery, 05 game mode, F3")
+        XCTAssertEqual(OPPODescribe.features([(0x05, 0x00), (0x06, 0x01), (0x99, 0x02)]),
+                       "feature switches: 05=00 (unknown), 06=01 (low latency), 99=02")
+    }
+
+    // MARK: realme models [QuickBuds models.json]
+
+    func testRealmeBudsT110() {
+        let model = OPPOModelCatalog.model(name: nil, productID: "062812")!
+        XCTAssertEqual(model.name, "realme Buds T110")
+        XCTAssertTrue(model.hasLowLatency, "owners confirmed game mode")
+        XCTAssertTrue(model.noiseOptions.isEmpty, "no ANC")
+        XCTAssertTrue(model.equalizerPresets.isEmpty, "preset ids unknown: needs a capture")
+    }
+
+    func testRealmeNoiseLayoutsFromQuickBuds() {
+        func selections(_ id: String) -> [HeadsetNoiseSelection] {
+            OPPOModelCatalog.model(name: nil, productID: id)!.noiseOptions.map { $0.selection }
+        }
+        let full: [HeadsetNoiseSelection] = [.noiseCancelling, .init(.noiseCancelling, level: .light),
+                                             .init(.noiseCancelling, level: .medium), .init(.noiseCancelling, level: .deep),
+                                             .init(.noiseCancelling, level: .automatic), .transparency, .off]
+        let noSmart = full.filter { $0.level != .automatic }
+        let single: [HeadsetNoiseSelection] = [.noiseCancelling, .transparency, .off]
+        for id in ["064C12", "061C12", "066452", "067452", "067852", "062012", "063412", "063012", "064812",
+                   "066812", "066C12", "063812", "051412", "052052"] {
+            XCTAssertEqual(selections(id), full, id)
+        }
+        for id in ["063C12", "064012"] { XCTAssertEqual(selections(id), noSmart, id) }
+        for id in ["062412", "065452", "065852", "067052", "050812", "200006"] { XCTAssertEqual(selections(id), single, id) }
+        for id in ["065052", "050C12", "051812", "051C52", "061012", "065C12", "066012", "062812", "060020",
+                   "061412", "060C12"] {
+            XCTAssertEqual(selections(id), [], id)
+        }
+        // Air6: Off 0, Transparency 1, Light 2, Deep and plain ANC 3, Medium 4, Smart 5.
+        let air6 = OPPOModelCatalog.model(name: nil, productID: "063412")!
+        XCTAssertEqual(air6.noiseOption(for: .off)?.setBit, 0)
+        XCTAssertEqual(air6.noiseOption(for: .transparency)?.setBit, 1)
+        XCTAssertEqual(air6.noiseOption(for: .init(.noiseCancelling, level: .light))?.setBit, 2)
+        XCTAssertEqual(air6.noiseOption(for: .init(.noiseCancelling, level: .deep))?.setBit, 3)
+        XCTAssertEqual(air6.noiseOption(for: .init(.noiseCancelling, level: .medium))?.setBit, 4)
+        XCTAssertEqual(air6.noiseOption(for: .init(.noiseCancelling, level: .automatic))?.setBit, 5)
+    }
+
+    func testRealmeEQAndLowLatencyFromQuickBuds() {
+        let realmeLink = ["Nature Balance", "Bass Boost", "Clear Vocals", "Clear Bass"]
+        let withEQ = ["064C12", "061C12", "063C12", "062412", "065452", "065852", "065052", "067052", "066452",
+                      "067452", "067852", "062012", "063412", "063012", "064812", "066812", "066C12", "063812",
+                      "064012", "050812", "050C12", "051412", "051812", "051C52", "052052", "061012", "065C12", "066012"]
+        for id in withEQ {
+            let model = OPPOModelCatalog.model(name: nil, productID: id)!
+            XCTAssertEqual(model.equalizerPresets.map { $0.id }, [0, 1, 2, 3], id)
+            XCTAssertEqual(model.equalizerPresets.map { $0.name }, realmeLink, id)
+        }
+        for id in ["062812", "060020", "061412", "200006", "060C12"] {
+            XCTAssertTrue(OPPOModelCatalog.model(name: nil, productID: id)!.equalizerPresets.isEmpty, id)
+        }
+        let lowLatency = ["064C12", "063C12", "062412", "065452", "065852", "065052", "067052", "066452", "062012",
+                          "063412", "063012", "064812", "066812", "066C12", "050812", "051412", "062812", "060020", "061412"]
+        for model in OPPOModelCatalog.models {
+            XCTAssertEqual(model.hasLowLatency, lowLatency.contains(model.productID), model.name)
+        }
+    }
+
+    func testProductIDsAreUnique() {
+        let ids = OPPOModelCatalog.models.map { $0.productID }
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertEqual(OPPOModelCatalog.model(name: "realme Buds T100", productID: "061412")?.productID, "061412")
+    }
+
     func testNameMatchBeatsProductID() {
         // OPPO Enco Buds2 report the realme Buds Q2s id.
         XCTAssertEqual(OPPOModelCatalog.model(name: "OPPO Enco Buds2", productID: "060C12")?.name, "OPPO Enco Buds2")
