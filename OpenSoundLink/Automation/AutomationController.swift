@@ -7,7 +7,7 @@
 //  the frontmost app, the clock, the headset's connection and its settings,
 //  feeds them to SceneAutomationEngine (SceneAutomation.swift, where the
 //  decisions are made and tested), and applies what it returns through
-//  SonyBluetoothManager.applyScene(_:). Automatic changes show no HUD.
+//  HeadsetController.applyScene(_:). Automatic changes show no HUD.
 //
 //  Main thread only.
 //
@@ -24,7 +24,7 @@ final class AutomationController: ObservableObject {
     @Published private(set) var ruleList: SceneRuleList
 
     let state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     let scenes: SceneStore
 
     private var engine: SceneAutomationEngine
@@ -35,7 +35,7 @@ final class AutomationController: ObservableObject {
     private var frontmostBundleID: String?
     private var isStarted = false
 
-    init(state: HeadsetState, manager: SonyBluetoothManager, scenes: SceneStore,
+    init(state: HeadsetState, manager: HeadsetController, scenes: SceneStore,
          defaults: UserDefaults = .standard) {
         self.state = state
         self.manager = manager

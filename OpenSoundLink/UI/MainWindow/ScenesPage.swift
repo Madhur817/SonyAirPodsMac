@@ -13,7 +13,7 @@ import SwiftUI
 struct ScenesPage: View {
     @ObservedObject var state: HeadsetState
     @ObservedObject var scenes: SceneStore
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     @EnvironmentObject private var automation: AutomationController
     @State private var sheet: SceneSheet?

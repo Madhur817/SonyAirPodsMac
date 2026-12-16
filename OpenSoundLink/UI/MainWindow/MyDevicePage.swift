@@ -11,7 +11,7 @@ import SwiftUI
 
 struct MyDevicePage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     var body: some View {
         FormPane(state.isDeviceConnected ? state.displayName : MainSection.device.title) {
@@ -203,7 +203,7 @@ private struct DeviceHeader: View {
 /// Media keys and volume through the headset, for whatever device is playing.
 private struct NowPlayingSection: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     @State private var draftVolume: Double = 0
     @State private var isDragging = false
@@ -278,7 +278,7 @@ private struct NowPlayingSection: View {
 /// The equalizer preset as a pop-up menu.
 struct EqualizerPresetPicker: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     var title = "Equalizer"
 
     var body: some View {
@@ -294,7 +294,7 @@ struct EqualizerPresetPicker: View {
 /// The ambient level slider. The level is sent when the drag ends.
 struct AmbientLevelRow: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     @State private var draft: Double = 20
     @State private var isDragging = false
@@ -362,7 +362,7 @@ struct SpeakToChatOptionRows: View {
 struct PairedDeviceRow: View {
     let device: PairedDevice
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     var allowsForget = false
 
     var body: some View {

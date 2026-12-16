@@ -5,7 +5,7 @@
 //  The saved scenes, shared by the main window's Scenes page and the menu
 //  bar popover, and kept in UserDefaults. The editing and storage rules are
 //  in SceneLibrary (SoundScene.swift); applying a scene goes through
-//  SonyBluetoothManager.applyScene(_:).
+//  HeadsetController.applyScene(_:).
 //
 //  Main thread only, like HeadsetState.
 //

@@ -39,7 +39,7 @@ final class SonyDeviceSessionTests: XCTestCase {
         headset.session = session
     }
 
-    /// What SonyBluetoothManager does on attach.
+    /// What HeadsetController does on attach.
     private func attachAndSettle() {
         session.refreshStatus()
         headset.run()

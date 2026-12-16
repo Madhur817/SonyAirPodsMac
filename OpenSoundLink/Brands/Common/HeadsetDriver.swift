@@ -417,9 +417,15 @@ enum HeadsetBrandDetector {
         var evidence: Evidence
     }
 
-    /// Sony MDR v2 and v1 (see SonyBluetoothManager).
+    /// Sony MDR v2 and v1 (SonyServiceUUID).
     static let sonyServiceUUIDs = ["956C7B26-D49A-4BA8-B03F-B17D393CB6E2",
                                    "96CC203E-5068-46AD-B32D-E316F5E069BA"]
+
+    /// Every control-service UUID a rule below looks for, so the app knows
+    /// which cached SDP records to check. Add a new brand's here too.
+    static var knownServiceUUIDs: [String] {
+        sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs
+    }
 
     static func detect(_ device: HeadsetDeviceInfo) -> Match? {
         let uuids = Set(device.serviceUUIDs.map { $0.uppercased() })
@@ -442,8 +448,12 @@ enum HeadsetBrandDetector {
         return nil
     }
 
+    /// Sony's model names. The second list is the one the app used before
+    /// brand detection (anywhere in the name, so "Anna's WF-C510" matches),
+    /// kept so no Sony headset that connected before is missed now.
     private static func sonyNameLooksLikeHeadset(_ name: String) -> Bool {
         let upper = name.uppercased()
         return ["WH-", "WF-", "LINKBUDS", "MDR-"].contains { upper.hasPrefix($0) }
+            || ["WH-1000XM", "WF-1000XM", "WH-CH", "WF-C", "LINKBUDS"].contains { upper.contains($0) }
     }
 }

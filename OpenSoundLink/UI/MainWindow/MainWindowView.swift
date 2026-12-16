@@ -78,7 +78,7 @@ enum MainWindowMetrics {
 struct MainWindowView: View {
     @ObservedObject var state: HeadsetState
     @ObservedObject var router: MainWindowRouter
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     let updater: UpdateController
     let scenes: SceneStore
 

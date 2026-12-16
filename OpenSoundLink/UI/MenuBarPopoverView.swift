@@ -14,7 +14,7 @@ import AppKit
 
 struct MenuBarPopoverView: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     @ObservedObject var updater: UpdateController
     @ObservedObject var scenes: SceneStore
     var onOpenMainWindow: () -> Void = {}

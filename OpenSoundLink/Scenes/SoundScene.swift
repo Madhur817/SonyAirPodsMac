@@ -269,6 +269,26 @@ extension SoundScene {
     }
 }
 
+// MARK: - Other brands
+
+extension SoundScene {
+
+    /// Applies the scene to a brand other than Sony (Sony's session has its
+    /// own `apply(_:)`): the sound mode and the EQ preset, if the headset
+    /// offers them. Sony's own settings (ambient level, DSEE…) are skipped.
+    func apply(to driver: HeadsetDriver) {
+        let snapshot = driver.snapshot
+        if let selection = soundMode?.headsetSelection, let control = snapshot.noiseControl,
+           control.options.contains(selection) {
+            driver.setNoiseControl(selection)
+        }
+        if let preset = equalizerPresetID, let equalizer = snapshot.equalizer,
+           equalizer.presets.contains(where: { $0.id == preset }) {
+            driver.setEqualizerPreset(id: preset)
+        }
+    }
+}
+
 // MARK: - Summary
 
 extension SoundScene {

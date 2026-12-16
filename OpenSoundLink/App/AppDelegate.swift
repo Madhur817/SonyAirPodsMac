@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updater = UpdateController()
     /// Lazy: loaded after migrateLegacySettings() has copied older builds' settings.
     private lazy var scenes = SceneStore()
-    private lazy var bluetooth = SonyBluetoothManager(state: state)
+    private lazy var bluetooth = HeadsetController(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)
     private lazy var automation = AutomationController(state: state, manager: bluetooth, scenes: scenes)

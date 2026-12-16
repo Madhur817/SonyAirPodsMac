@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 
 struct SoundPage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     @State private var draftBands: [Double] = []
     @State private var draftClearBass: Double = 0
@@ -217,7 +217,7 @@ struct SoundPage: View {
 /// cancelling to them.
 private struct NCOptimizerSection: View {
     let optimizer: NCOptimizerState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     var body: some View {
         Section {
@@ -255,7 +255,7 @@ private struct NCOptimizerSection: View {
 
 struct VoicePage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     var body: some View {
         FormPane("Voice") {
@@ -304,7 +304,7 @@ struct VoicePage: View {
 
 struct ControlsPage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
 
     var body: some View {
         FormPane("Controls") {
@@ -403,7 +403,7 @@ struct ControlsPage: View {
 }
 
 private struct PowerOffRow: View {
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     @State private var confirming = false
 
     var body: some View {
@@ -423,7 +423,7 @@ private struct PowerOffRow: View {
 
 struct ConnectionsPage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     @AppStorage("pinPlaybackToThisMac") private var pinToThisMac = false
 
     var body: some View {
@@ -480,7 +480,7 @@ struct ConnectionsPage: View {
 
 struct SettingsPage: View {
     @ObservedObject var state: HeadsetState
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     @ObservedObject var updater: UpdateController
 
     @AppStorage(AppSettings.hideMenuBarIconWhenDisconnected) private var hideWhenDisconnected = true
@@ -564,7 +564,7 @@ enum AppSettings {
 
 struct ActivityPage: View {
     @ObservedObject var log: DiagnosticLog
-    let manager: SonyBluetoothManager
+    let manager: HeadsetController
     @State private var filter = ""
 
     var body: some View {
