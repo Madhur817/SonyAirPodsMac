@@ -4,7 +4,8 @@ name: Release
 # "Run workflow", and publishes it as a GitHub release with two downloads,
 # each with a .sha256:
 #   <APP_NAME>-<version>.dmg  the app plus an Applications shortcut to drag it
-#                             onto; what people and the Homebrew cask download
+#                             onto, in a laid-out window (packaging/dmg/);
+#                             what people and the Homebrew cask download
 #   <APP_NAME>-<version>.zip  the same app for the in-app updater (copies since
 #                             1.0.0 look for this name, so keep publishing it)
 # With a HOMEBREW_TAP_TOKEN secret it also updates the cask in
@@ -136,36 +137,11 @@ jobs:
           # The updater's download.
           ditto -c -k --keepParent "$APP" "dist/$ZIP"
 
-          # The disk image: the app next to a shortcut to /Applications. No
-          # window layout or background: Finder scripting is unreliable on CI.
-          STAGING=$(mktemp -d)
-          ditto "$APP" "$STAGING/$APP_NAME.app"
-          ln -s /Applications "$STAGING/Applications"
-          # hdiutil now and then fails with "Resource busy" on CI runners.
-          for attempt in 1 2 3; do
-            if hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -fs HFS+ \
-                 -format UDZO -imagekey zlib-level=9 -ov "dist/$DMG"; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::hdiutil couldn't create the disk image"
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
-          hdiutil verify "dist/$DMG"
-
-          # Open the image the way a user would and check what's inside.
-          MOUNT=$(mktemp -d)
-          hdiutil attach "dist/$DMG" -readonly -nobrowse -noautoopen -mountpoint "$MOUNT" >/dev/null
-          trap 'hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true' EXIT
-          ls -la "$MOUNT"
-          [ "$(readlink "$MOUNT/Applications")" = "/Applications" ] || { echo "::error::The disk image has no Applications shortcut"; exit 1; }
-          codesign --verify --deep --verbose=2 "$MOUNT/$APP_NAME.app"
-          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MOUNT/$APP_NAME.app/Contents/Info.plist")" = "$VERSION" ] \
-            || { echo "::error::The app in the disk image isn't version $VERSION"; exit 1; }
-          hdiutil detach "$MOUNT" >/dev/null
-          trap - EXIT
+          # The disk image: a window with a background picture, the app and an
+          # Applications shortcut to drag it onto. The script builds it with
+          # dmgbuild (no Finder scripting), mounts it and checks the shortcut,
+          # the app's signature and version, and the window layout.
+          packaging/dmg/make_dmg.sh "$APP" "dist/$DMG" "$VERSION"
 
           (cd dist && shasum -a 256 "$ZIP" > "$ZIP.sha256" && shasum -a 256 "$DMG" > "$DMG.sha256")
           cat "dist/$ZIP.sha256" "dist/$DMG.sha256"
@@ -183,31 +159,7 @@ jobs:
           BUNDLE_ID: ${{ steps.package.outputs.bundle_id }}
         run: |
           set -euo pipefail
-          # The one template in packaging/homebrew/; its file name doesn't matter.
-          set -- packaging/homebrew/*.rb
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            echo "::error::Expected exactly one cask template in packaging/homebrew/"
-            exit 1
-          fi
-          TEMPLATE="$1"
-          TOKEN=$(printf '%s' "$APP_NAME" | tr '[:upper:] ' '[:lower:]-')
-          {
-            echo "# Written by the release workflow of https://github.com/$GITHUB_REPOSITORY; the next release replaces it."
-            # Drop the template's own header comment, fill in the placeholders.
-            sed -e '/^#/d' \
-                -e "s|__CASK_TOKEN__|$TOKEN|g" \
-                -e "s|__APP_NAME__|$APP_NAME|g" \
-                -e "s|__VERSION__|$VERSION|g" \
-                -e "s|__SHA256__|$SHA256|g" \
-                -e "s|__BUNDLE_ID__|$BUNDLE_ID|g" \
-                -e "s|__REPOSITORY__|$GITHUB_REPOSITORY|g" \
-                "$TEMPLATE"
-          } > "dist/$TOKEN.rb"
-          if grep -n '__[A-Z0-9_]*__' "dist/$TOKEN.rb"; then
-            echo "::error::The cask still has placeholders (listed above)"
-            exit 1
-          fi
-          if command -v ruby >/dev/null; then ruby -c "dist/$TOKEN.rb"; fi
+          TOKEN=$(packaging/homebrew/render_cask.sh "$VERSION" "$SHA256" "$BUNDLE_ID" "$GITHUB_REPOSITORY" dist)
           cat "dist/$TOKEN.rb"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
