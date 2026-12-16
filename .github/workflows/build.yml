@@ -95,6 +95,8 @@ jobs:
           mkdir -p "$TAP_DIR/Casks"
           cp "cask/$TOKEN.rb" "$TAP_DIR/Casks/"
           brew style --cask "local/cask-check/$TOKEN"
+          # Homebrew loads casks only from official or trusted taps.
+          brew trust local/cask-check
           brew audit --cask --strict "local/cask-check/$TOKEN"
           brew untap local/cask-check
 
