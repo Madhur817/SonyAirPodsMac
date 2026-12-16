@@ -12,7 +12,8 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 - **Menu bar:** a popover like the AirPods controls in Control Center: the battery of each earbud and the case, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE, Speak-to-Chat, button controls and the paired devices. The icon hides while no headphones are connected (you can turn that off in Settings).
 - **Main window:** laid out like System Settings, with your headphones at the top of the sidebar, their batteries, and every setting your headset reports:
-  - **Sound:** EQ presets, a band editor with Clear Bass, DSEE, connection priority (sound quality or stable connection)
+  - **My Device:** batteries, sound mode (with an Adaptive pill on headsets that have automatic ambient sound), play/pause, track and volume controls, how the headphones are worn
+  - **Sound:** listening mode (Background Music, Cinema), EQ presets, a band editor with Clear Bass, DSEE, connection priority (sound quality or stable connection), NC Optimizer, sound pressure
   - **Voice:** Speak-to-Chat and voice guidance
   - **Controls:** what each earbud's button does, which modes the sound-mode button steps through, wearing detection, automatic power off
   - **Connections:** the devices the headset is paired with (connect, disconnect, choose which one plays audio), keep audio on this Mac, pairing mode
@@ -100,6 +101,7 @@ packaging/release-notes/    <version>.md: the hand-written start of each release
 
 - **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the Noise Cancelling option is hidden and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode controls are hidden. Ambient-only models use their own ANC sub-commands (`0x22` with level, `0x21` on/off), and an unlisted model that answers on one of them is switched to ambient-only automatically.
 - **Button controls and multipoint:** probed, not looked up. A control or the device list appears only if the headset answers the query.
+- **Adaptive ambient sound, NC Optimizer, listening modes, playback and volume, sound pressure, wearing status:** asked for only when the headset lists the function, and shown once it answers. Headsets with noise adaptation (WH-1000XM6 class) get an **Adaptive** sound-mode pill; Background Music and Cinema are switched on only after the headset says they're available (switching on a disabled mode can restart a WH-1000XM6).
 - **Earbud batteries:** flagship earbuds answer the L/R query `22 09`, budget ones (WF-C500/C510/C700N) only `22 01`. v2 earbuds are asked with both. Over-ear vs earbuds is guessed from the name, then settled by which battery replies arrive.
 - **DSEE, Speak-to-Chat, EQ:** a control is hidden if the headset doesn't answer its query within 4 s.
 - To report a misbehaving model: **Settings → Diagnostics → Copy**, or **Activity → Copy Report**, copies the connection details and a packet trace.
@@ -119,7 +121,7 @@ The byte layouts were checked against two open-source implementations of Sony's 
 | DSEE | `E8 01 <on>` | v1 `E8 02 00 <on>`, v2 `E8 01 <on>` |
 | Speak-to-Chat | `F8 04 <on> 00` (on v1, `F8 04` is **auto power-off**) | v1 `F8 05 01 <on>`, v2 `F8 0C <on ? 00 : 01> 01` |
 
-These commands came from the same sources, plus mos9527/SonyHeadphonesClient (libmdr) for ambient-only sound control and multipoint:
+These commands came from the same sources, plus mos9527/SonyHeadphonesClient (libmdr) for ambient-only sound control, multipoint, adaptive ambient sound, listening modes, playback, sound pressure and wearing status (its protocol definitions and packet captures):
 
 | Function | Bytes |
 |---|---|
@@ -131,6 +133,13 @@ These commands came from the same sources, plus mos9527/SonyHeadphonesClient (li
 | Paired devices (frame type `0E`) | get `36 <00\|02>`; reply `37`/notify `39`: `kind, count, {MAC×17 ASCII, connected, [CoD×3 if kind 02], nameLen, name}…, playbackDevice` |
 | Connect / disconnect / forget | `3C <kind> <01\|00\|02> <MAC×17>`; result notify `3D <kind> <action> <result> <MAC>` |
 | Play audio from device | `3C 01 <MAC×17>`; result notify `3D 01 <result> <MAC>` |
+| Adaptive ambient sound (v2, function `6D`) | get `66 19`; set `68 19 01 <on> <ambient> <voice> <level> <auto 00\|01> <sensitivity 0 std, 1 high, 2 low>` (9 bytes) |
+| NC Optimizer (v1, function `81`) | start / cancel `84 01 00 <01\|00>`; phase `82 01` → `83`/notify `85 01 <x> <phase>`; result `86 01` → `87`/`89 01 <01> <fit> <01> <atm × 10>` |
+| Playback (function `A1`) | status `A2 01` → `A3`/`A5 01 <x> <1 play, 2 pause>`; keys `A4 01 00 <07 play, 01 pause, 02 next, 03 previous>` |
+| Volume 0–30 (function `A1`) | v1 get `A6 01 20`, set `A8 01 20 <vol>`; v2 get `A6 20`, set `A8 20 <vol>` |
+| Listening mode (v2, functions `E6` + `E4`/`EB`, `E5`) | Background Music `E8 <03\|09> <00 on\|01 off> <room 0–2>`, Cinema `E8 04 <00\|01>`; get `E6 <type>`; can it be on now: `E2 <type>` → `E3 <type> <00 yes\|01 no>` |
+| Sound pressure (v2, frame type `0E`, functions `50`–`53`) | `5A <0–3>` → `5B <type> <dB, FF none> <reason>` |
+| Wearing status (v2, frame type `0E`) | `F2 00` → `F3`/notify `F5 00 <0 worn, 2 left out, 3 right out, 4 off>` |
 
 These layouts are reverse-engineered by those projects. The app is tested on a WF-C510; other models follow the same sources but haven't all been tried, and the v2 Speak-to-Chat flag inversion is marked uncertain upstream. If a model misbehaves, check `SonyCommandDefinitions.swift` first.
 
@@ -139,7 +148,7 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 - [Open Sound Connect](https://github.com/clever-mechanisms/open-sound-connect): the feature set, and how to keep the connection reliable on macOS
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): Sony protocol research
 - [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient) (Plutoberth): protocol reference
-- [SonyHeadphonesClient / libmdr](https://github.com/mos9527/SonyHeadphonesClient) (mos9527): ambient-only sound control and multipoint
+- [SonyHeadphonesClient / libmdr](https://github.com/mos9527/SonyHeadphonesClient) (mos9527): ambient-only sound control, multipoint, adaptive ambient sound, listening modes, playback, sound pressure, wearing status, and packet captures used in the tests
 
 ## License
 

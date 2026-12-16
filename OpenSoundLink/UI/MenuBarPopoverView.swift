@@ -137,9 +137,10 @@ struct MenuBarPopoverView: View {
     private var soundModeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Sound Mode")
-            SoundModePills(modes: state.soundControl.supportedModes, selection: state.soundMode) {
-                manager.setSoundMode($0)
-            }
+            SoundModePills(modes: state.soundControl.supportedModes, selection: state.soundMode,
+                           adaptiveAmbient: state.status.adaptiveAmbient,
+                           onSelect: { manager.setSoundMode($0) },
+                           onSelectAmbient: { manager.selectAmbientSound(adaptive: $0) })
         }
     }
 
