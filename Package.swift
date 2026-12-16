@@ -50,8 +50,9 @@ let package = Package(
             path: "Tests/OpenSoundLinkTests"
         ),
         .target(
-            // Brand-neutral headset types (Brands/Common) and the OPPO /
-            // OnePlus / realme protocol core (Brands/OPPO). Foundation-only.
+            // Brand-neutral headset types (Brands/Common) and the protocol
+            // cores: OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
+            // (Brands/Nothing). Foundation-only.
             name: "HeadsetCore",
             path: "OpenSoundLink/Brands"
         ),

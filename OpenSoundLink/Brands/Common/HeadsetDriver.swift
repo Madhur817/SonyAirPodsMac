@@ -26,11 +26,14 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case sony
     /// OPPO, OnePlus and realme (the "HeyMelody" / "realme Link" protocol).
     case oppoFamily
+    /// Nothing and its CMF sub-brand (the Nothing X protocol).
+    case nothing
 
     var displayName: String {
         switch self {
         case .sony: return "Sony"
         case .oppoFamily: return "OPPO, OnePlus, realme"
+        case .nothing: return "Nothing, CMF"
         }
     }
 }
@@ -309,11 +312,17 @@ enum HeadsetBrandDetector {
         for uuid in OPPOProtocol.vendorServiceUUIDs where uuids.contains(uuid) {
             return Match(brand: .oppoFamily, evidence: .serviceUUID(uuid))
         }
+        if uuids.contains(NothingProtocol.serviceUUID) {
+            return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
+        }
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
         if OPPOProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .oppoFamily, evidence: .name)
+        }
+        if NothingProtocol.nameLooksLikeFamily(device.name) {
+            return Match(brand: .nothing, evidence: .name)
         }
         if sonyNameLooksLikeHeadset(device.name) {
             return Match(brand: .sony, evidence: .name)
