@@ -145,16 +145,104 @@ struct HeadsetEqualizerState: Equatable {
     /// nil until reported. May be an id missing from `presets` (a custom
     /// preset made in the vendor app): show it as "Custom".
     var currentID: UInt8?
+    /// Band levels the user can set, for brands that have them (nil = none).
+    var bands: HeadsetEqualizerBands? = nil
 
     var currentPreset: HeadsetEqualizerPreset? {
         presets.first { $0.id == currentID }
     }
 }
 
-/// Which earbud is in an ear, for brands that report it.
+/// An equalizer's adjustable bands: their labels, the range of each and the
+/// current values (steps around 0).
+struct HeadsetEqualizerBands: Equatable {
+    var labels: [String]
+    var range: ClosedRange<Int>
+    var values: [Int]
+}
+
+/// Whether the headset is worn, for brands that report it: per earbud, or
+/// on the head for over-ear headsets.
 struct HeadsetWearState: Equatable {
     var leftInEar: Bool?
     var rightInEar: Bool?
+    /// Over-ear headsets.
+    var onHead: Bool? = nil
+}
+
+// MARK: - Playback
+
+enum HeadsetPlaybackState: String, Equatable {
+    case playing
+    case paused
+    case stopped
+}
+
+/// Media keys a headset can send to the device that is playing.
+enum HeadsetPlaybackControl: String, Equatable, CaseIterable {
+    case play
+    case pause
+    case next
+    case previous
+}
+
+/// A value in a range, e.g. a volume of 0…30.
+struct HeadsetLevel: Equatable {
+    var value: Int
+    var range: ClosedRange<Int>
+}
+
+// MARK: - Choices and brand-specific settings
+
+/// One option of a choice (a listening mode, a room size…).
+struct HeadsetChoiceOption: Equatable, Hashable, Identifiable {
+    /// The brand's own id, stable across launches (scenes store it).
+    var id: String
+    var title: String
+}
+
+/// A pick-one setting, e.g. a listening mode: its options, the current one,
+/// the ones that can't be chosen right now, and why the last change failed.
+struct HeadsetChoice: Equatable {
+    var options: [HeadsetChoiceOption]
+    /// nil until reported.
+    var currentID: String?
+    var unavailableIDs: Set<String> = []
+    var error: String? = nil
+}
+
+/// Where the main window shows a brand-specific setting.
+enum HeadsetSettingsPage: String, Equatable {
+    case sound
+    case voice
+    case controls
+    case device
+}
+
+/// The value of a brand-specific setting, and how it is shown.
+enum HeadsetSettingValue: Equatable {
+    /// A switch.
+    case toggle(Bool)
+    /// A pick-one menu.
+    case choice(id: String, options: [HeadsetChoiceOption])
+    /// A slider.
+    case level(Int, range: ClosedRange<Int>)
+    /// A button that starts something (e.g. measuring the fit), with the
+    /// progress while it runs (nil = idle).
+    case action(progress: String?)
+    /// A value to read, e.g. "72 dB".
+    case reading(String)
+}
+
+/// A setting only one brand has (Sony DSEE, OnePlus game mode, Samsung
+/// touch lock…), described generically so the UI can show it without
+/// per-brand views. A driver lists the ones the headset reported.
+struct HeadsetSetting: Equatable, Identifiable {
+    /// Stable, prefixed by the brand ("sony.dsee"). Scenes store values by it.
+    var id: String
+    var title: String
+    var page: HeadsetSettingsPage
+    var value: HeadsetSettingValue
 }
 
 /// Everything the UI shows about any headset. A nil feature is hidden, so a
@@ -177,6 +265,16 @@ struct HeadsetSnapshot: Equatable {
     var equalizer: HeadsetEqualizerState?
     var wear: HeadsetWearState?
     var firmwareVersion: String?
+
+    /// What is playing on the device the headset listens to, for brands that
+    /// have their own playback channel (nil = none: the row is hidden).
+    var playback: HeadsetPlaybackState?
+    var volume: HeadsetLevel?
+    var playbackControls: Set<HeadsetPlaybackControl> = []
+    /// A listening mode, spatial audio style or similar (nil = none).
+    var soundStyle: HeadsetChoice?
+    /// Settings only this brand has, the ones the headset reported.
+    var extras: [HeadsetSetting] = []
 
     var lastError: String?
 
@@ -263,6 +361,33 @@ protocol HeadsetDriver: AnyObject {
     func refreshStatus()
     func setNoiseControl(_ selection: HeadsetNoiseSelection)
     func setEqualizerPreset(id: UInt8)
+
+    // Phase 2 additions. Each has a default below, so a driver that doesn't
+    // have the feature needn't mention it.
+
+    /// The adapter is about to open the channel on this SDP service (one of
+    /// `transportKind`'s UUIDs). Sony learns a protocol hint from it.
+    func transportWillOpen(serviceUUID: String)
+    /// The link opened but the headset never sent a byte: the adapter should
+    /// try the next service UUID.
+    var onSilentLink: (() -> Void)? { get set }
+    /// Changes one of `snapshot.extras` (ignored if the headset lacks it).
+    func set(settingID: String, value: HeadsetSettingValue)
+    func setVolume(_ value: Int)
+    func sendPlaybackControl(_ control: HeadsetPlaybackControl)
+    func setSoundStyle(id: String)
+}
+
+extension HeadsetDriver {
+    func transportWillOpen(serviceUUID: String) {}
+    var onSilentLink: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+    func set(settingID: String, value: HeadsetSettingValue) {}
+    func setVolume(_ value: Int) {}
+    func sendPlaybackControl(_ control: HeadsetPlaybackControl) {}
+    func setSoundStyle(id: String) {}
 }
 
 // MARK: - Brand detection
