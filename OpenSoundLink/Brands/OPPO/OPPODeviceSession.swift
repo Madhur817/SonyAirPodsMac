@@ -7,6 +7,10 @@
 //  event subscription, status reads, queued user intents (sent after the next
 //  handshake when the channel is closed), one request in flight with retries,
 //  answers to the buds' own requests, and the "ready" moment for the HUD.
+//  It also drives the low latency switch (`010D` / `0403` id 06, realme) and
+//  logs, readably, the command bitmap, the offered events, the feature
+//  switches and any EQ id the model table lacks, so an owner's diagnostics
+//  can map a model (docs/multi-brand.md section 5).
 //
 //  The protocol has no ACK layer: each request gets a reply with bit 15 set
 //  on its command and the same Seq. This session sends one request at a time
@@ -25,6 +29,7 @@ import Foundation
 enum OPPOIntent: Equatable {
     case setNoiseControl(HeadsetNoiseSelection)
     case setEqualizerPreset(UInt8)
+    case setFeature(id: UInt8, on: Bool)
     case refreshStatus
 
     /// Intents with the same key replace each other while queued.
@@ -32,9 +37,15 @@ enum OPPOIntent: Equatable {
         switch self {
         case .setNoiseControl: return "noise"
         case .setEqualizerPreset: return "equalizer"
+        case .setFeature(let id, _): return String(format: "feature.%02X", id)
         case .refreshStatus: return "refresh"
         }
     }
+}
+
+/// Setting ids of the extras this driver shows.
+enum OPPOSetting {
+    static let lowLatency = "oppo.lowLatency"
 }
 
 final class OPPODeviceSession: HeadsetDriver {
@@ -56,6 +67,10 @@ final class OPPODeviceSession: HeadsetDriver {
         /// wrong service (a stale SDP cache can open plain SPP on OnePlus
         /// buds as a silent link). 0 = don't check.
         var silentLinkTimeout: TimeInterval = 0
+        /// Read a feature switch back this long after the buds accept a
+        /// write: they apply it about 1 s after the ack, and a sooner read
+        /// returns the old value. [§10, §16]
+        var featureReadBackDelay: TimeInterval = 1.0
 
         static var live: Timing {
             var timing = Timing()
@@ -123,6 +138,12 @@ final class OPPODeviceSession: HeadsetDriver {
     private var noiseReported = false
     private var batteryReported = false
     private var hasAnnouncedReady = false
+    /// Feature writes not yet answered, by id: a report meanwhile is older.
+    private var unansweredFeatureSets: [UInt8: Int] = [:]
+    /// The switch values before the unanswered writes, to restore on refusal.
+    private var featureBeforeSet: [UInt8: Bool] = [:]
+    /// EQ ids already logged as unknown on this connection.
+    private var loggedEqualizerIDs: Set<UInt8> = []
 
     private var replyTimer: HeadsetCancellable?
     private var settleTimer: HeadsetCancellable?
@@ -130,6 +151,7 @@ final class OPPODeviceSession: HeadsetDriver {
     private var refreshTimer: HeadsetCancellable?
     private var openWatchdog: HeadsetCancellable?
     private var silentTimer: HeadsetCancellable?
+    private var featureReadTimer: HeadsetCancellable?
 
     // MARK: Init
 
@@ -244,6 +266,22 @@ final class OPPODeviceSession: HeadsetDriver {
         perform(.setEqualizerPreset(id))
     }
 
+    func set(settingID: String, value: HeadsetSettingValue) {
+        guard settingID == OPPOSetting.lowLatency, case .toggle(let on) = value else {
+            trace("user: setting \(settingID) not offered by this driver; ignored")
+            return
+        }
+        guard model?.hasLowLatency == true else {
+            trace("user: low latency not offered by \(model?.name ?? "this model"); ignored")
+            return
+        }
+        trace("user: low latency -> \(on ? "on" : "off")")
+        let id = OPPOFeature.lowLatency
+        if unansweredFeatureSets[id, default: 0] == 0 { featureBeforeSet[id] = featureValue(id) }
+        if lowLatencyShown { showLowLatency(on) }
+        perform(.setFeature(id: OPPOFeature.lowLatency, on: on))
+    }
+
     /// Intents waiting for the channel (for tests and diagnostics).
     var queuedIntents: [OPPOIntent] { pendingIntents }
 
@@ -281,6 +319,13 @@ final class OPPODeviceSession: HeadsetDriver {
                 return
             }
             request(OPPORequest.setEqualizerPreset(id))
+        case .setFeature(let id, let on):
+            guard allows(OPPOCommand.featureSet) else {
+                trace(String(format: "feature %02X: not in the buds' command list; not sent", id))
+                return
+            }
+            unansweredFeatureSets[id, default: 0] += 1
+            request(OPPORequest.setFeature(id, on: on))
         case .refreshStatus:
             requestStatus()
         }
@@ -337,8 +382,19 @@ final class OPPODeviceSession: HeadsetDriver {
         if snapshot.firmwareVersion == nil, allows(OPPOCommand.firmware) { request(OPPORequest.firmware()) }
         if model?.equalizerPresets.isEmpty == false, allows(OPPOCommand.equalizerQuery) {
             request(OPPORequest.equalizer())
+        } else if bitmap?.allows(OPPOCommand.equalizerQuery) == true {
+            // No preset table for this model, but the buds have an EQ: read
+            // the id only to log it, so an owner's diagnostics can map it.
+            request(OPPORequest.equalizer(), retries: 0)
+        }
+        if model?.hasLowLatency == true {
+            request(OPPORequest.features(Self.featureQueryIDs))
         }
     }
+
+    /// The `0x010D` ids asked for: `05` first, as the vendor app does, then
+    /// low latency. Short, as in QuickBuds' `statusQuery` for the T110. [§16]
+    static let featureQueryIDs: [UInt8] = [OPPOFeature.firstQueried, OPPOFeature.lowLatency]
 
     private func scheduleRefresh() {
         refreshTimer?.cancel()
@@ -419,7 +475,12 @@ final class OPPODeviceSession: HeadsetDriver {
         } else if frame.command == OPPOCommand.push {
             handlePush(frame.payload)
         } else if frame.command == OPPOCommand.equalizerChanged, let id = frame.payload.first {
-            snapshot.equalizer?.currentID = id
+            apply(equalizerID: id, source: "changed on the buds (0504)")
+        } else if frame.command == OPPOCommand.featureChanged {
+            if let pairs = OPPOReply.features(list: frame.payload) {
+                trace("0503 " + OPPODescribe.features(pairs))
+                apply(features: pairs, listsAll: false)
+            }
         }
     }
 
@@ -439,7 +500,7 @@ final class OPPODeviceSession: HeadsetDriver {
         case OPPOCommand.handshake:
             if let map = OPPOCommandBitmap(reply: payload) {
                 bitmap = map
-                trace("command bitmap \(Self.hex(map.bytes))")
+                trace(OPPODescribe.bitmap(map))
             }
         case OPPOCommand.productID:
             if let id = OPPOReply.productID(payload) {
@@ -452,6 +513,7 @@ final class OPPODeviceSession: HeadsetDriver {
             }
         case OPPOCommand.offeredEvents:
             offeredEvents = OPPOReply.offeredEvents(payload)
+            if let codes = offeredEvents { trace(OPPODescribe.events(codes)) }
         case OPPOCommand.battery:
             if let parts = OPPOReply.batteryReply(payload) { apply(batteries: parts) }
         case OPPOCommand.wearing:
@@ -461,7 +523,28 @@ final class OPPODeviceSession: HeadsetDriver {
         case OPPOCommand.noiseControlQuery:
             if let mask = OPPOReply.noiseControlMask(reply: payload) { apply(noiseMask: mask) }
         case OPPOCommand.equalizerQuery:
-            if let id = OPPOReply.equalizerPreset(payload) { snapshot.equalizer?.currentID = id }
+            if let id = OPPOReply.equalizerPreset(payload) { apply(equalizerID: id, source: "read") }
+        case OPPOCommand.featureQuery:
+            if let pairs = OPPOReply.features(reply: payload) {
+                trace(OPPODescribe.features(pairs))
+                apply(features: pairs, listsAll: true)
+            }
+        case OPPOCommand.featureSet:
+            let status = OPPOReply.writeStatus(payload)
+            let id = inFlight?.command == OPPOCommand.featureSet ? inFlight?.payload.first : nil
+            if let id = id { unansweredFeatureSets[id] = max(unansweredFeatureSets[id, default: 0] - 1, 0) }
+            if status == OPPOWriteStatus.accepted {
+                snapshot.lastError = nil
+            } else {
+                trace("feature switch refused, status \(status.map { String(format: "%02X", $0) } ?? "none")")
+                if id == OPPOFeature.lowLatency {
+                    snapshot.lastError = "The earbuds refused the low latency change."
+                    if unansweredFeatureSets[OPPOFeature.lowLatency, default: 0] == 0,
+                       let previous = featureBeforeSet[OPPOFeature.lowLatency] {
+                        showLowLatency(previous)
+                    }
+                }
+            }
         case OPPOCommand.noiseControlSet:
             unansweredNoiseSets = max(unansweredNoiseSets - 1, 0)
             let status = OPPOReply.writeStatus(payload)
@@ -501,6 +584,17 @@ final class OPPODeviceSession: HeadsetDriver {
             }
         case OPPOCommand.equalizerSet:
             if allows(OPPOCommand.equalizerQuery) { request(OPPORequest.equalizer()) }
+        case OPPOCommand.featureSet:
+            if reply == nil {
+                for id in unansweredFeatureSets.keys { unansweredFeatureSets[id] = max(unansweredFeatureSets[id]! - 1, 0) }
+            }
+            // Accepted is not applied: read the switch back once the buds
+            // have had time to apply it. [§16]
+            featureReadTimer?.cancel()
+            featureReadTimer = scheduler.schedule(after: timing.featureReadBackDelay) { [weak self] in
+                guard let self = self, self.snapshot.isHandshakeComplete else { return }
+                self.request(OPPORequest.features(Self.featureQueryIDs))
+            }
         default:
             break
         }
@@ -520,8 +614,14 @@ final class OPPODeviceSession: HeadsetDriver {
             } else if let level = OPPOReply.automaticLevelMask(push: body) {
                 trace(String(format: "automatic noise cancelling chose level mask 0x%X", level))
             }
+        case OPPOEvent.gameMode:
+            if let on = OPPOReply.gameMode(push: body, productID: productID) {
+                trace("game mode pushed: \(on ? "on" : "off")")
+                apply(features: [(OPPOFeature.lowLatency, on ? 1 : 0)], listsAll: false)
+            }
         default:
-            trace(String(format: "push %02X not handled", event))
+            let name = OPPODescribe.eventNames[event].map { " (\($0))" } ?? ""
+            trace(String(format: "push %02X", event) + name + " not handled: " + Self.hex(body))
         }
     }
 
@@ -539,6 +639,7 @@ final class OPPODeviceSession: HeadsetDriver {
                                                              current: current)
             if let mask = lastNoiseMask { apply(noiseMask: mask) }
         }
+        if !newModel.hasLowLatency { removeLowLatency() }
         if newModel.equalizerPresets.isEmpty {
             snapshot.equalizer = nil
         } else {
@@ -583,6 +684,58 @@ final class OPPODeviceSession: HeadsetDriver {
         snapshot.noiseControl?.current = option.selection
     }
 
+    /// An EQ id from a read or a `0x0504` report. An id outside the model's
+    /// table is logged (once per connection) for the owner to send us.
+    private func apply(equalizerID id: UInt8, source: String) {
+        if let eq = snapshot.equalizer, eq.presets.contains(where: { $0.id == id }) {
+            snapshot.equalizer?.currentID = id
+            return
+        }
+        guard !loggedEqualizerIDs.contains(id) else { return }
+        loggedEqualizerIDs.insert(id)
+        let modelName = model?.name ?? "this model (product id \(productID ?? "unknown"))"
+        trace(String(format: "EQ preset id %02X (%@) is not in %@'s table; ", id, source, modelName)
+              + "note which preset realme Link / HeyMelody shows and send us Copy Diagnostics")
+    }
+
+    /// Feature switch values from a read (`listsAll`: an id it leaves out is
+    /// a switch the buds don't have), a `0x0503` report or push 05.
+    private func apply(features pairs: [(id: UInt8, value: UInt8)], listsAll: Bool) {
+        guard model?.hasLowLatency == true else { return }
+        if let pair = pairs.last(where: { $0.id == OPPOFeature.lowLatency }) {
+            guard unansweredFeatureSets[OPPOFeature.lowLatency, default: 0] == 0 else {
+                trace("low latency report ignored: a change is on its way")
+                return
+            }
+            showLowLatency(pair.value != 0)
+        } else if listsAll {
+            removeLowLatency()
+        }
+    }
+
+    private var lowLatencyShown: Bool { snapshot.extras.contains { $0.id == OPPOSetting.lowLatency } }
+
+    private func featureValue(_ id: UInt8) -> Bool? {
+        guard id == OPPOFeature.lowLatency,
+              let setting = snapshot.extras.first(where: { $0.id == OPPOSetting.lowLatency }),
+              case .toggle(let on) = setting.value else { return nil }
+        return on
+    }
+
+    private func showLowLatency(_ on: Bool) {
+        let setting = HeadsetSetting(id: OPPOSetting.lowLatency, title: "Low latency mode",
+                                     page: .sound, value: .toggle(on))
+        if let index = snapshot.extras.firstIndex(where: { $0.id == OPPOSetting.lowLatency }) {
+            snapshot.extras[index] = setting
+        } else {
+            snapshot.extras.append(setting)
+        }
+    }
+
+    private func removeLowLatency() {
+        snapshot.extras.removeAll { $0.id == OPPOSetting.lowLatency }
+    }
+
     private func currentReportedNoise() -> HeadsetNoiseSelection? {
         guard let mask = lastNoiseMask else { return nil }
         return model?.noiseOption(forReport: mask)?.selection
@@ -613,12 +766,15 @@ final class OPPODeviceSession: HeadsetDriver {
         queue.removeAll()
         inFlight = nil
         unansweredNoiseSets = 0
+        unansweredFeatureSets.removeAll()
+        loggedEqualizerIDs.removeAll()
         subscriptionsOutstanding = 0
         receivedAnyByte = false
     }
 
     private func cancelTimers() {
-        for timer in [replyTimer, settleTimer, readyTimer, refreshTimer, silentTimer] { timer?.cancel() }
+        for timer in [replyTimer, settleTimer, readyTimer, refreshTimer, silentTimer, featureReadTimer] { timer?.cancel() }
+        featureReadTimer = nil
         replyTimer = nil
         settleTimer = nil
         readyTimer = nil

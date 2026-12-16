@@ -14,7 +14,12 @@
 //  its model list (github.com/spizganed/QuickBuds, GPL-3.0), which come from
 //  captures on real buds or from the vendor apps' own model configuration.
 //  `verifiedOnHardware` marks models whose noise-control writes an owner has
-//  read back. docs/multi-brand.md lists the evidence.
+//  read back. The realme entries follow QuickBuds' models.json (checked
+//  2026-12-15): its `ancModes` slots are the bits here (mode 1 Off, 2
+//  Transparency, 3 Light, 8 Medium, 4 Deep, 5 noise cancelling, 7 Smart),
+//  its realme `eqPresets` types 101-104 are ids 0-3 (realme Link's names),
+//  and `confirmed: game` with `06` in `statusQuery` gives `hasLowLatency`.
+//  docs/multi-brand.md lists the evidence.
 //
 //  Foundation-only.
 //
@@ -48,6 +53,9 @@ struct OPPOModel: Equatable {
     var equalizerPresets: [HeadsetEqualizerPreset] = []
     /// An owner confirmed noise-control writes by reading them back.
     var verifiedOnHardware = false
+    /// Low latency (game mode) switch `06`: the model's owners confirmed it
+    /// (QuickBuds `confirmed: game`). Shown once `0x810D` lists `06`. [§16, §21.9]
+    var hasLowLatency = false
 
     /// The option a report mask means: the first option (in table order)
     /// whose report bit is the lowest set bit that any option claims.
@@ -121,6 +129,17 @@ enum OPPOModelCatalog {
     private static let budsProEQ = presets([(0, "Balanced"), (1, "Bass"), (2, "Clear Vocals"), (3, "Bold")])
     private static let realmeEQ = presets([(0, "Nature Balance"), (1, "Bass Boost"), (2, "Clear Vocals"), (3, "Clear Bass")])
 
+    private static let fullLevels: [HeadsetNoiseLevel] = [.light, .medium, .deep, .automatic]
+
+    /// A realme model with realme Link's four EQ presets. `noise` nil = no
+    /// noise control; `lowLatency` defaults to on (owners confirmed game
+    /// mode); pass false where QuickBuds has no such confirmation.
+    private static func realme(_ id: String, _ name: String, noise: [HeadsetNoiseLevel]? = nil,
+                               lowLatency: Bool = true, verified: Bool = false) -> OPPOModel {
+        OPPOModel(productID: id, name: name, noiseOptions: noise.map { realmeNoise(levels: $0) } ?? [],
+                  equalizerPresets: realmeEQ, verifiedOnHardware: verified, hasLowLatency: lowLatency)
+    }
+
     // MARK: Table
 
     static let models: [OPPOModel] = [
@@ -138,24 +157,50 @@ enum OPPOModelCatalog {
         OPPOModel(productID: "061410", name: "OPPO Enco X", noiseOptions: flatNoise),
         // Reports 060C12 (the realme Buds Q2s id): matched by name first.
         OPPOModel(productID: "064810", name: "OPPO Enco Buds2"),
-        OPPOModel(productID: "064C12", name: "realme Buds Air7 Pro",
-                  noiseOptions: realmeNoise(levels: [.light, .medium, .deep, .automatic]),
-                  equalizerPresets: realmeEQ, verifiedOnHardware: true),
-        OPPOModel(productID: "061C12", name: "realme Buds Air 5 Pro",
-                  noiseOptions: realmeNoise(levels: [.light, .medium, .deep, .automatic]), equalizerPresets: realmeEQ),
-        OPPOModel(productID: "063C12", name: "realme Buds T310",
-                  noiseOptions: realmeNoise(levels: [.light, .medium, .deep]), equalizerPresets: realmeEQ),
-        OPPOModel(productID: "062412", name: "realme Buds T300",
-                  noiseOptions: realmeNoise(levels: []), equalizerPresets: realmeEQ),
-        OPPOModel(productID: "065452", name: "realme Buds T200",
-                  noiseOptions: realmeNoise(levels: []), equalizerPresets: realmeEQ),
-        OPPOModel(productID: "062812", name: "realme Buds T110"),
+        // realme. Full = Light, Medium, Deep and Smart; LMD = no Smart; NC = one level.
+        realme("064C12", "realme Buds Air7 Pro", noise: fullLevels, verified: true),
+        realme("061C12", "realme Buds Air 5 Pro", noise: fullLevels, lowLatency: false),
+        realme("063C12", "realme Buds T310", noise: [.light, .medium, .deep]),
+        realme("062412", "realme Buds T300", noise: []),
+        realme("065452", "realme Buds T200", noise: []),
+        realme("065852", "realme Buds T200x", noise: []),
+        realme("065052", "realme Buds T200 Lite"),
+        realme("067052", "realme Buds T500", noise: []),
+        realme("066452", "realme Buds T500 Pro", noise: fullLevels),
+        realme("067452", "realme Buds T500 Pro Harry Potter Edition", noise: fullLevels, lowLatency: false),
+        realme("067852", "realme TechLife Buds T500 Pro", noise: fullLevels, lowLatency: false),
+        realme("062012", "realme Buds Air 5", noise: fullLevels),
+        realme("063412", "realme Buds Air6", noise: fullLevels),
+        realme("063012", "realme Buds Air6 Pro", noise: fullLevels),
+        realme("064812", "realme Buds Air7", noise: fullLevels),
+        realme("066812", "realme Buds Air8", noise: fullLevels),
+        realme("066C12", "realme Buds Air8 Pro", noise: fullLevels),
+        realme("063812", "realme Buds N1 Pro", noise: fullLevels, lowLatency: false),
+        realme("064012", "realme Buds N1", noise: [.light, .medium, .deep], lowLatency: false),
+        realme("050812", "realme Buds Wireless 3", noise: []),
+        realme("050C12", "realme Buds Wireless 3 Neo", lowLatency: false),
+        realme("051412", "realme Buds Wireless 5 ANC", noise: fullLevels),
+        realme("051812", "realme Buds Wireless 6 Neo", lowLatency: false),
+        realme("051C52", "realme Buds Wireless 6", lowLatency: false),
+        realme("052052", "realme Buds Wireless 6 ANC", noise: fullLevels, lowLatency: false),
+        realme("061012", "realme Buds Air 3S", lowLatency: false),
+        realme("065C12", "realme Buds Clip", lowLatency: false),
+        realme("066012", "realme TechLife Buds", lowLatency: false),
+        // No EQ: realme Link shows Bass Boost+, Balanced and Bright on the
+        // T110, with ids no source has (QuickBuds §17: "no EQ until a capture").
+        OPPOModel(productID: "062812", name: "realme Buds T110", hasLowLatency: true),
+        OPPOModel(productID: "060020", name: "realme Buds T100", hasLowLatency: true),
+        OPPOModel(productID: "061412", name: "realme Buds T100", hasLowLatency: true),
+        OPPOModel(productID: "200006", name: "realme Buds Air Pro", noiseOptions: realmeNoise(levels: [])),
         OPPOModel(productID: "060C12", name: "realme Buds Q2s")
     ]
 
     /// The vendor apps' rule: an exact Bluetooth-name match wins over a
     /// product-id match (OPPO Enco Buds2 report another model's id). [§21.1]
     static func model(name: String?, productID: String?) -> OPPOModel? {
+        // Name and id first: one name can have two ids (realme Buds T100).
+        if let n = name, let id = productID,
+           let both = models.first(where: { $0.name == n && $0.productID == id }) { return both }
         let byName = name.flatMap { n in models.first { $0.name == n } }
         let byID = productID.flatMap { id in models.first { $0.productID == id } }
         if let byName = byName, let id = productID, byName.productID == id { return byName }

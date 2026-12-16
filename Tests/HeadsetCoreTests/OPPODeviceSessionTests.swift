@@ -163,6 +163,146 @@ final class OPPODeviceSessionTests: XCTestCase {
         XCTAssertNil(session.snapshot.noiseControl)
     }
 
+    // MARK: realme Buds T110: low latency and the diagnostics
+
+    /// T110: seqless replies, a bitmap with EQ (bit 10) and feature switches (bit 7).
+    private func t110Config() -> FakeOPPOBuds.Config {
+        var config = FakeOPPOBuds.Config()
+        config.seqless = true
+        config.productIDBytes = [0x12, 0x28, 0x06]
+        config.bitmap = [0x93, 0x04]
+        config.offeredEvents = [0x01, 0x02, 0x05]
+        config.equalizerID = 0x02
+        return config
+    }
+
+    private var lowLatency: Bool? {
+        guard let setting = session.snapshot.extras.first(where: { $0.id == OPPOSetting.lowLatency }),
+              case .toggle(let on) = setting.value else { return nil }
+        XCTAssertEqual(setting.page, .sound)
+        return on
+    }
+
+    func testT110ShowsLowLatencyOnceTheBudsListIt() {
+        makeSession(name: "realme Buds T110", config: t110Config())
+        connect()
+        XCTAssertEqual(buds.sent(0x010D).first?.payload, [0x02, 0x05, 0x06])
+        XCTAssertEqual(lowLatency, false)
+        XCTAssertNil(session.snapshot.equalizer, "no preset table for the T110")
+    }
+
+    func testLowLatencyWriteIsReadBackAfterTheBudsApplyIt() {
+        makeSession(name: "realme Buds T110", config: t110Config())
+        connect()
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        XCTAssertEqual(lowLatency, true, "shown at once")
+        buds.run()
+        XCTAssertEqual(buds.sent(0x0403).last?.payload, [0x06, 0x01])
+        XCTAssertEqual(buds.sent(0x010D).count, 1, "read back only after the delay")
+        scheduler.fire(delay: 1.0)
+        buds.run()
+        XCTAssertEqual(buds.sent(0x010D).count, 2)
+        XCTAssertEqual(lowLatency, true)
+        XCTAssertNil(session.snapshot.lastError)
+    }
+
+    func testRefusedLowLatencyWriteRestoresTheSwitch() {
+        var config = t110Config()
+        config.featureWriteStatus = 0x02
+        makeSession(name: "realme Buds T110", config: config)
+        connect()
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        buds.run()
+        XCTAssertEqual(lowLatency, false)
+        XCTAssertNotNil(session.snapshot.lastError)
+    }
+
+    func testLowLatencyFollowsPushesAndSwitchReports() {
+        makeSession(name: "realme Buds T110", config: t110Config())
+        connect()
+        buds.pushGameMode(true)
+        buds.run()
+        XCTAssertEqual(lowLatency, true)
+        buds.pushFeatures([(0x06, 0x00)])
+        buds.run()
+        XCTAssertEqual(lowLatency, false)
+        XCTAssertTrue(logLines.contains("0503 feature switches: 06=00 (low latency)"), logLines.joined(separator: "\n"))
+    }
+
+    func testLowLatencyHiddenWhenTheBudsDontListIt() {
+        var config = t110Config()
+        config.features = [0x05: 0x00]
+        makeSession(name: "realme Buds T110", config: config)
+        connect()
+        XCTAssertNil(lowLatency)
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        buds.run()
+        XCTAssertNil(lowLatency)
+    }
+
+    func testLowLatencyQueuedWhileClosedIsSentAfterHandshake() {
+        makeSession(name: "realme Buds T110", config: t110Config())
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        XCTAssertEqual(session.queuedIntents, [.setFeature(id: 0x06, on: true)])
+        buds.run()
+        XCTAssertEqual(buds.sent(0x0403).first?.payload, [0x06, 0x01])
+        scheduler.fire(delay: 1.0)
+        buds.run()
+        XCTAssertEqual(lowLatency, true)
+    }
+
+    func testModelsWithoutLowLatencyNeverAskForSwitches() {
+        makeSession()  // OnePlus Buds 4: not in this change
+        connect()
+        XCTAssertTrue(buds.sent(0x010D).isEmpty)
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        buds.run()
+        XCTAssertTrue(buds.sent(0x0403).isEmpty)
+        XCTAssertTrue(session.snapshot.extras.isEmpty)
+    }
+
+    func testUnknownEqualizerIDsAreLoggedForMapping() {
+        makeSession(name: "realme Buds T110", config: t110Config())
+        connect()
+        XCTAssertEqual(buds.sent(0x010F).count, 1, "read only to log the id")
+        let expected = "EQ preset id 02 (read) is not in realme Buds T110's table; "
+            + "note which preset realme Link / HeyMelody shows and send us Copy Diagnostics"
+        XCTAssertTrue(logLines.contains(expected), logLines.joined(separator: "\n"))
+        buds.pushEqualizerChanged(0x00)
+        buds.pushEqualizerChanged(0x00)
+        buds.run()
+        XCTAssertEqual(logLines.filter { $0.hasPrefix("EQ preset id 00 (changed on the buds (0504))") }.count, 1,
+                       "logged once per connection")
+        XCTAssertNil(session.snapshot.equalizer)
+        XCTAssertTrue(logLines.contains("command bitmap 93 04; bits set: 0 0105 firmware, 1 0106 battery, "
+                                        + "4 0109 wearing, 7 0403 feature switches, 10 010F/0406 EQ"))
+        XCTAssertTrue(logLines.contains("offered events: 01 battery, 02 wearing, 05 game mode"))
+        XCTAssertTrue(logLines.contains("feature switches: 05=00 (unknown), 06=00 (low latency)"))
+    }
+
+    func testUnknownEqualizerIDOnAKnownTableKeepsTheCurrentPreset() {
+        makeSession()
+        connect()
+        XCTAssertEqual(session.snapshot.equalizer?.currentID, 0)
+        buds.pushEqualizerChanged(0x09)
+        buds.run()
+        XCTAssertEqual(session.snapshot.equalizer?.currentID, 0)
+        XCTAssertTrue(logLines.contains { $0.hasPrefix("EQ preset id 09 (changed on the buds (0504)) is not in OnePlus Buds 4's table") })
+        buds.pushEqualizerChanged(0x02)
+        buds.run()
+        XCTAssertEqual(session.snapshot.equalizer?.currentPreset?.name, "Bass")
+    }
+
+    func testNoDiagnosticEqualizerReadWithoutABitmap() {
+        var config = t110Config()
+        config.bitmap = nil
+        makeSession(name: "realme Buds T110", config: config)
+        connect()
+        scheduler.fireAll()
+        buds.run()
+        XCTAssertTrue(buds.sent(0x010F).isEmpty)
+    }
+
     // MARK: Pushes
 
     func testPushesUpdateBatteryAndNoise() {

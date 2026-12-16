@@ -65,29 +65,38 @@ AA <TotalLen> <Slice> 00 [<Fsn>] <Cmd u16 LE> <Seq> <PayLen u16 LE> <Payload>
 | Wearing | `0109` | `8109 [00] <count> (<part> <state>)…`; push `02`. State bit 1 = in ear |
 | Noise control get | `010C 01 01` | `810C 00 01 01 <mask LE>`; push `0204 03 01 01 <mask>` |
 | Noise control set | `0404 01 01 <mask LE>` (one bit, fewest bytes) | `8404 <status>`; `0E` = no bud in an ear |
-| EQ preset get / set | `010F` / `0406 <id>` | `810F 00 <id>`; the buds send `0504 <id>` on a change |
+| EQ preset get / set | `010F` / `0406 <id>` | `810F 00 <id>`; the buds send `0504 <id>` on a change. An id outside the model's table is logged; a model with no table but bitmap bit 10 gets one read, only for that log |
+| Feature switches get / set | `010D <count> <ids>` / `0403 <id> <01\|00>` | `810D 00 <count> (<id> <value>)…` lists only the ids the buds have; `8403 <status>` (`01` no such id, `02` refused now); changes arrive as `0503 <count> (<id> <value>)…` or, for game mode, push `05 <state>`. Bitmap bit 7 gates `0403` |
 | Firmware | `0105` | `8105 00 <count> "1,2,138,2,2,138,…"` → `138.138.105` |
 | Buds' requests | `0500` time, `050C`, `051C`, `051D`, push `F2` | Answered as documented. Without the time answer, the Nord Buds 3 Pro reset the link 3–5 s after connecting |
 
-Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
+Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ, and `010D 02 05 06` on models with low latency. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
 
 ### Model differences (the hard part)
 
 The buds don't describe their noise-control modes, and **the bits differ per model**. The Buds 4's Off bytes turn ANC *on* on another family. On some models the SET bit and the reported bit differ as well (Buds 4: set Off with bit 0, but the buds report `0x0008`; Transparency is set with bit 2 and reported as `0x0100`). So noise control and EQ come from a model table (`OPPOModelCatalog`), keyed by exact Bluetooth name first, then product ID, as the vendor apps do. A model missing from the table still gets battery, wearing and firmware, but no noise or EQ controls: we never guess bits.
 
-The table holds 15 models. Their noise-control layouts:
+The table holds 41 entries (40 models; the realme Buds T100 has two product ids). Their noise-control layouts:
 
 | Layout | Models | Evidence |
 |---|---|---|
 | Buds 4: Off 0 (reports 3), ANC 1, Transparency 2 (reports 8, 9), Deep 4, Medium 5, Light 6, Smart 7, Adaptive 11 | OnePlus Buds 4; Nord Buds 3 Pro without Adaptive | Captured and read back on Buds 4; firmware images |
 | Flat: Off 0, Transparency 1, Light 2, Deep 3 (+ Smart 4) | Buds Z2, Enco X (Buds Pro) | Vendor model list |
-| realme: same bits both ways: Off 01, Transparency 02, Light 04, Deep/ANC 08, Medium 10, Smart 20 | Buds Air7 Pro, Air 5 Pro, T310, T300, T200 | Air7 Pro owner confirmed; others vendor list |
+| realme: same bits both ways: Off 01, Transparency 02, Light 04, Deep/ANC 08, Medium 10, Smart 20 | Light, Medium, Deep, Smart: Air8, Air8 Pro, Air7, Air7 Pro, Air6, Air6 Pro, Air 5, Air 5 Pro, N1 Pro, T500 Pro (and its Harry Potter Edition, TechLife T500 Pro), Wireless 5 ANC, Wireless 6 ANC. Light, Medium, Deep: T310, N1. One level: T500, T300, T200, T200x, Wireless 3, Buds Air Pro | Air7 Pro owner confirmed; others vendor list |
+
+**realme (added for 1.3.0).** Every realme entry comes from QuickBuds' `models.json` (checked 2026-12-15), which was built from realme Link 5.8.811's per-model configuration. Its `ancModes` slots are the bits above (mode 1 Off, 2 Transparency, 3 Light, 8 Medium, 4 Deep, 5 noise cancelling, 7 Smart), and its realme `eqPresets` (types 101-104) are `0406` ids 0 Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. Those four presets are on every realme model in the table that has an EQ: the 21 above with noise control (all but the Buds Air Pro), plus the T200 Lite, Wireless 3 Neo, Wireless 6 Neo, Wireless 6, Air 3S, Clip and TechLife Buds: 28 in all. The entries that were already in the table (Air7 Pro, Air 5 Pro, T310, T300, T200) match the list; none changed.
+
+**Low latency (game mode)**, switch `06`: offered on the realme models whose owners confirmed it in QuickBuds' list (`confirmed: game`, and `06` in the model's status query): T110, T100, T200, T200x, T200 Lite, T300, T310, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Wireless 3 and Wireless 5 ANC. The row appears once `810D` lists `06`. A write is read back 1 s after the buds accept it (they apply it about 1 s after the ack, and the T110, T300 and T310 don't push it). OnePlus and OPPO models don't get it in this release: some use `28` instead (bitmap `0423`).
+
+**realme Buds T110 (`062812`).** Battery, wearing, firmware and low latency. The T110 answers with its own Seq; the session matches replies on the command. realme Link shows three EQ presets on it (Bass Boost+, Balanced, Bright), but no source has their `0406` ids: QuickBuds lists the T110 and T01 as "three other presets with unknown ids, no EQ until a capture". So the T110 has no EQ control yet, and the driver logs the id it reads (section 5 says how to send it). Touch controls (`0108` / `0401`; QuickBuds has the T110's rows) are not in this driver yet.
+
+**Need a capture (left out):** the T110 and T01 EQ ids; noise and EQ on the realme Buds Q2s, Air 3, Air 3 Neo, T01 and the older Air / Air 2 / Wireless 2 models (no `ancModes` or `eqPresets` in the list); low latency on models without an owner's confirmation (N1, N1 Pro, Air 5 Pro, Wireless 6 family, Clip, TechLife Buds, Buds Air Pro).
 
 Phase 2 can import QuickBuds' full model list, which is GPL-3.0 and so licence-compatible, with attribution. It was built from the vendor apps' configuration, which is why this phase carries only the handful of models with the clearest evidence.
 
 ### Not in phase 1
 
-Gestures (`0108` / `0401`), game mode and other switches (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
+Gestures (`0108` / `0401`), switches other than low latency (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
 
 ---
 
@@ -618,8 +627,20 @@ The OPPO core is tested against a simulated pair built from the documented frame
 - Battery pushes, including the case with the lid open and closed (the case reports only with the lid open on Buds 4), and the 5-minute re-read.
 - Noise-control writes and read-back on each table entry other than the Buds 4 and Air7 Pro, whose owners already confirmed them upstream. The flat (Buds Z2 / Enco X) and Nord Buds 3 Pro layouts come only from the vendor model list.
 - EQ preset ids per model, and the `0x0504` change report.
+- Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports.
 - That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
 - Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
+
+### Help us map your earbuds
+
+A model whose EQ ids no source has (the realme Buds T110 and T01 today) can be mapped with one log:
+
+1. Connect the earbuds to the Mac and open the app, so the Activity page shows the connection. Keep the Mac connected.
+2. On your phone, open realme Link (or HeyMelody), pick each EQ preset in turn and wait a couple of seconds after each. Write down the order you picked them in.
+3. On the Mac, open Activity and use Copy Diagnostics. Lines like `EQ preset id 02 (changed on the buds (0504)) is not in realme Buds T110's table` give the id of each preset you picked, in order. The `command bitmap`, `offered events` and `feature switches` lines say what else the earbuds have.
+4. Paste the log with your list of presets in a GitHub issue. With the ids, the presets get added to the table.
+
+If the phone and the Mac can't both be connected, pick the preset on the phone, then connect the Mac: the id read at connect is logged the same way (`(read)`).
 
 ### Nothing and CMF
 
