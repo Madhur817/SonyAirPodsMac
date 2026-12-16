@@ -8,7 +8,7 @@ A free, open-source companion for wireless headphones on macOS 13 or later. No a
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
-**Other brands: in progress.** OnePlus, OPPO and realme earbuds come next; [docs/multi-brand.md](docs/multi-brand.md) has the research and the plan.
+**Other brands: in progress.** OnePlus, OPPO and realme earbuds come next, then Anker Soundcore (its protocol core is written and tested, not yet in the app); [docs/multi-brand.md](docs/multi-brand.md) has the research and the plan.
 
 ## Features
 
@@ -150,6 +150,7 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 - [Open Sound Connect](https://github.com/clever-mechanisms/open-sound-connect): the feature set, and how to keep the connection reliable on macOS
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): Sony protocol research
 - [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient) (Plutoberth): protocol reference
+- [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (Kyle Scheuing, GPL-3.0): the Soundcore protocol core is ported from it, and its recorded state packets are the core's test data
 - [SonyHeadphonesClient / libmdr](https://github.com/mos9527/SonyHeadphonesClient) (mos9527): ambient-only sound control, multipoint, adaptive ambient sound, listening modes, playback, sound pressure, wearing status, and packet captures used in the tests
 
 ## License
