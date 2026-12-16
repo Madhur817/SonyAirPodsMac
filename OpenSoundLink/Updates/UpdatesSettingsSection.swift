@@ -5,7 +5,8 @@
 //  The rows of the "Updates" section in Settings: the automatic-check
 //  switch, the installed version with Check Now and its status, and, when
 //  there's a new version, its notes with Install & Relaunch or a progress
-//  bar. Put it inside a Section of a grouped Form. macOS 13 APIs only.
+//  bar (or, for a release with nothing the updater can install, Download…,
+//  which opens the release page). Put it inside a Section of a grouped Form. macOS 13 APIs only.
 //
 
 import SwiftUI
@@ -96,12 +97,24 @@ struct UpdatesSettingsSection: View {
         }
         .padding(.vertical, 2)
         HStack {
-            Link("Release Notes", destination: update.releasePageURL)
-            Spacer()
-            Button("Install & Relaunch") {
-                controller.installUpdate()
+            if update.canInstall {
+                Link("Release Notes", destination: update.releasePageURL)
+                Spacer()
+                Button("Install & Relaunch") {
+                    controller.installUpdate()
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                // Nothing the updater can install: the release page has the download.
+                Text("Download it from the release page.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Download…") {
+                    controller.openReleasePage(for: update)
+                }
+                .buttonStyle(.borderedProminent)
+                .help(update.releasePageURL.absoluteString)
             }
-            .buttonStyle(.borderedProminent)
         }
     }
 

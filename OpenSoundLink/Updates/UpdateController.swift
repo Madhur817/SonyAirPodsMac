@@ -4,9 +4,11 @@
 //
 //  A self-updater with no framework: asks GitHub for the latest release of
 //  the repository named by the `UpdateGitHubRepository` Info.plist key,
-//  downloads the zip, verifies its SHA-256, unzips it with ditto, checks the
-//  bundle identifier, version and code signature, swaps it in for the
-//  running app and relaunches.
+//  downloads the disk image (falling back to the zip), verifies its SHA-256,
+//  gets the app out of it (UpdatePackage.swift: mounts the image read-only
+//  and copies the app with ditto, or unzips), checks the bundle identifier,
+//  version and code signature, swaps it in for the running app and
+//  relaunches. A release with neither is offered as a link to its page.
 //
 //  The only traffic is an anonymous read of the repository's latest public
 //  release plus the download itself, with a User-Agent of just the app's
@@ -215,13 +217,24 @@ final class UpdateController: ObservableObject {
 
     // MARK: Installing
 
-    /// Downloads and verifies the available update, replaces the running app
-    /// with it and relaunches. If the app can't replace itself (translocated,
+    /// Downloads and verifies the available update (the disk image, else the
+    /// zip), replaces the running app with it and relaunches. A release with
+    /// neither opens its page instead. If the app can't replace itself (translocated,
     /// or its folder isn't writable), shows the download in Finder instead.
     func installUpdate() {
         guard case .available(let update) = phase else { return }
+        guard update.canInstall else {
+            openReleasePage(for: update)
+            return
+        }
         phase = .downloading(0)
         Task { [weak self] in await self?.performInstall(update) }
+    }
+
+    /// Opens the update's release page in the browser: the way to get a
+    /// release the updater can't install by itself.
+    func openReleasePage(for update: AvailableUpdate) {
+        NSWorkspace.shared.open(update.releasePageURL)
     }
 
     private func performInstall(_ update: AvailableUpdate) async {
@@ -230,24 +243,10 @@ final class UpdateController: ObservableObject {
         do {
             let work = try InstallSupport.makeWorkDirectory(near: appURL, appName: appName)
             workDirectory = work
-            let archiveName = ReleaseAssetNaming.archiveName(appName: appName, version: update.version.description)
-            let archive = try await download(update.archive, to: work.appendingPathComponent(archiveName))
-            phase = .installing
-            try await verifyChecksum(of: archive, for: update)
-            let newApp = try await InstallSupport.extractApp(from: archive, appName: appName,
-                                                             into: work.appendingPathComponent("Extracted", isDirectory: true))
-            let newVersion = try UpdateCheck.validateDownloadedApp(
-                info: try InstallSupport.infoDictionary(ofAppAt: newApp),
-                bundleIdentifier: bundle.bundleIdentifier ?? "",
-                currentVersion: currentVersion
-            )
-            if let problem = try await InstallSupport.codeSignatureProblem(of: newApp) {
-                logger.error("codesign --verify failed: \(problem, privacy: .public)")
-                throw UpdateInstallError.invalidSignature
-            }
+            let (package, newApp, newVersion) = try await obtainVerifiedApp(for: update, in: work)
 
             if let blocker = installBlocker(for: appURL) {
-                handOver(archive, version: newVersion, workDirectory: work, reason: blocker.reason, advice: blocker.advice)
+                handOver(package, version: newVersion, workDirectory: work, reason: blocker.reason, advice: blocker.advice)
                 return
             }
             let installedURL: URL
@@ -256,7 +255,7 @@ final class UpdateController: ObservableObject {
                                                                      options: .usingNewMetadataOnly) ?? appURL
             } catch {
                 logger.error("Replacing the app failed: \(error.localizedDescription, privacy: .public)")
-                handOver(archive, version: newVersion, workDirectory: work,
+                handOver(package, version: newVersion, workDirectory: work,
                          reason: "macOS didn't let \(appName) replace itself.",
                          advice: "Quit \(appName), then replace it with the new version.")
                 return
@@ -270,6 +269,67 @@ final class UpdateController: ObservableObject {
             logger.error("Update failed: \(message, privacy: .public)")
             phase = .failed(message)
         }
+    }
+
+    /// Tries the update's downloads in order (the disk image, then the zip)
+    /// until one gives a verified app. Returns the downloaded file, the app
+    /// taken out of it and its version; throws when none worked.
+    private func obtainVerifiedApp(for update: AvailableUpdate,
+                                   in work: URL) async throws -> (package: URL, app: URL, version: SemanticVersion) {
+        var failures: [(UpdateDownload, Error)] = []
+        while let download = UpdateInstallPlan.nextDownload(in: update.downloads, after: failures.map { $0.0 }) {
+            do {
+                return try await obtainApp(from: download, of: update, in: work)
+            } catch {
+                let reason = Self.message(for: error)
+                logger.error("Installing from the \(download.kind.displayName, privacy: .public) failed: \(reason, privacy: .public)")
+                failures.append((download, error))
+                if let next = UpdateInstallPlan.nextDownload(in: update.downloads, after: failures.map { $0.0 }) {
+                    logger.info("Falling back to the \(next.kind.displayName, privacy: .public)")
+                }
+            }
+        }
+        throw UpdateInstallPlan.errorToReport(failures)
+    }
+
+    private func obtainApp(from download: UpdateDownload, of update: AvailableUpdate,
+                           in work: URL) async throws -> (package: URL, app: URL, version: SemanticVersion) {
+        phase = .downloading(0)
+        let folder = work.appendingPathComponent(download.kind.rawValue, isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fileName = download.localFileName(appName: appName, version: update.version)
+        let package = try await self.download(download.asset, to: folder.appendingPathComponent(fileName))
+        phase = .installing
+        // Nothing touches the file before its checksum matches.
+        try await verifyChecksum(of: package, for: download)
+
+        let extracted = folder.appendingPathComponent("Extracted", isDirectory: true)
+        let name = appName
+        let logger = self.logger
+        let newApp: URL
+        switch download.kind {
+        case .diskImage:
+            newApp = try await InstallSupport.background {
+                try UpdatePackage.extractApp(fromDiskImage: package, appName: name, into: extracted, mountParent: folder) {
+                    logger.error("\($0, privacy: .public)")
+                }
+            }
+        case .zipArchive:
+            newApp = try await InstallSupport.background {
+                try UpdatePackage.extractApp(fromZip: package, appName: name, into: extracted)
+            }
+        }
+        let newVersion = try UpdateCheck.validateDownloadedApp(
+            info: try UpdatePackage.infoDictionary(ofAppAt: newApp),
+            bundleIdentifier: bundle.bundleIdentifier ?? "",
+            currentVersion: currentVersion
+        )
+        if let problem = try await InstallSupport.background({ UpdatePackage.codeSignatureProblem(of: newApp) }) {
+            logger.error("Code signature check failed: \(problem, privacy: .public)")
+            throw UpdateInstallError.invalidSignature
+        }
+        return (package, newApp, newVersion)
     }
 
     private func download(_ asset: GitHubRelease.Asset, to destination: URL) async throws -> URL {
@@ -287,16 +347,16 @@ final class UpdateController: ObservableObject {
         phase = .downloading(fraction)
     }
 
-    /// Checks the archive against the release's `.sha256` file and the digest
-    /// GitHub reports for the asset, whichever exist.
-    private func verifyChecksum(of archive: URL, for update: AvailableUpdate) async throws {
+    /// Checks the download against the release's `.sha256` file and the
+    /// digest GitHub reports for the asset, whichever exist.
+    private func verifyChecksum(of archive: URL, for download: UpdateDownload) async throws {
         var expected: [String] = []
-        if let checksumAsset = update.checksum {
-            expected.append(try await fetchExpectedDigest(from: checksumAsset, archiveName: update.archive.name))
+        if let checksumAsset = download.checksum {
+            expected.append(try await fetchExpectedDigest(from: checksumAsset, archiveName: download.asset.name))
         }
-        if let digest = update.archive.sha256 { expected.append(digest) }
+        if let digest = download.asset.sha256 { expected.append(digest) }
         guard !expected.isEmpty else {
-            logger.info("The release has no checksum; relying on the zip's CRCs and the code signature")
+            logger.info("No checksum for the \(download.kind.displayName, privacy: .public); relying on the code signature")
             return
         }
         let actual = try await InstallSupport.sha256(of: archive)
@@ -332,7 +392,7 @@ final class UpdateController: ObservableObject {
         return nil
     }
 
-    /// Puts the verified zip in Downloads (or leaves it where it is if that
+    /// Puts the verified download (disk image or zip) in Downloads (or leaves it where it is if that
     /// isn't allowed), selects it in Finder and explains what to do.
     private func handOver(_ archive: URL, version: SemanticVersion, workDirectory: URL, reason: String, advice: String) {
         let revealed = InstallSupport.moveToDownloads(archive)
@@ -510,43 +570,6 @@ private enum InstallSupport {
         }
     }
 
-    /// Unzips with `ditto -x -k` and returns the app inside: `<appName>.app`,
-    /// else the archive's only app (e.g. one that has since been renamed).
-    static func extractApp(from archive: URL, appName: String, into directory: URL) async throws -> URL {
-        try await background {
-            let fileManager = FileManager.default
-            try? fileManager.removeItem(at: directory)
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            let result = try run("/usr/bin/ditto", ["-x", "-k", archive.path, directory.path])
-            guard result.status == 0 else { throw UpdateInstallError.extractionFailed(result.output) }
-            let apps = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "app" }
-            guard let app = apps.first(where: { $0.lastPathComponent == "\(appName).app" })
-                    ?? (apps.count == 1 ? apps[0] : nil) else {
-                throw UpdateInstallError.appNotFound
-            }
-            removeQuarantine(from: app)
-            return app
-        }
-    }
-
-    static func infoDictionary(ofAppAt app: URL) throws -> [String: Any] {
-        let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
-        guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            throw UpdateInstallError.appNotFound
-        }
-        return info
-    }
-
-    /// `codesign --verify`'s complaint, or nil if the signature is intact.
-    /// A broken signature would stop the new copy from launching at all.
-    static func codeSignatureProblem(of app: URL) async throws -> String? {
-        try await background {
-            let result = try run("/usr/bin/codesign", ["--verify", "--deep", app.path])
-            return result.status == 0 ? nil : result.output
-        }
-    }
-
     /// Moves `file` into Downloads (adding " 2", " 3"… if the name is taken).
     /// Returns where the file is: still `file` if Downloads isn't accessible.
     static func moveToDownloads(_ file: URL) -> URL {
@@ -572,40 +595,9 @@ private enum InstallSupport {
         try? FileManager.default.removeItem(at: url)
     }
 
-    // MARK: Private
+    // MARK: Background work
 
-    private struct ProcessResult {
-        let status: Int32
-        let output: String
-    }
-
-    private static func run(_ executable: String, _ arguments: [String]) throws -> ProcessResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return ProcessResult(status: process.terminationStatus, output: output)
-    }
-
-    /// URLSession downloads aren't quarantined, but make sure Gatekeeper
-    /// doesn't treat the update as a fresh download.
-    private static func removeQuarantine(from app: URL) {
-        let attribute = "com.apple.quarantine"
-        removexattr(app.path, attribute, XATTR_NOFOLLOW)
-        guard let enumerator = FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil) else { return }
-        while let item = enumerator.nextObject() as? URL {
-            removexattr(item.path, attribute, XATTR_NOFOLLOW)
-        }
-    }
-
-    private static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result { try work() })

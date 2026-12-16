@@ -242,15 +242,85 @@ final class AssetSelectionTests: XCTestCase {
         XCTAssertEqual(ReleaseAssetNaming.diskImageName(appName: "OpenSoundLink", version: "1.2.0"), "OpenSoundLink-1.2.0.dmg")
     }
 
-    func testIgnoresTheDiskImage() {
-        // Releases carry a .dmg for people next to the updater's zip.
+    func testTheZipChoiceIgnoresTheDiskImage() {
         let release = makeRelease(tag: "v1.2.0", assets: ["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.dmg.sha256",
                                                           "OpenSoundLink-1.2.0.zip", "OpenSoundLink-1.2.0.zip.sha256"])
         let archive = release.appArchive(appName: testAppName)
         XCTAssertEqual(archive?.name, "OpenSoundLink-1.2.0.zip")
         XCTAssertEqual(archive.flatMap(release.checksumAsset(for:))?.name, "OpenSoundLink-1.2.0.zip.sha256")
-        // Without a zip there's nothing to install.
         XCTAssertNil(archiveName(["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.dmg.sha256"]))
+    }
+
+    // MARK: Disk image first
+
+    /// The disk image the app called `appName` would download from a release with these assets.
+    private func diskImageName(tag: String = "v1.2.0", _ names: [String], appName: String = testAppName) -> String? {
+        makeRelease(tag: tag, assets: names).appDiskImage(appName: appName)?.name
+    }
+
+    func testPrefersTheDiskImageThenTheZip() {
+        let release = makeRelease(tag: "v1.3.0", assets: ["OpenSoundLink-1.3.0.zip", "OpenSoundLink-1.3.0.zip.sha256",
+                                                          "OpenSoundLink-1.3.0.dmg", "OpenSoundLink-1.3.0.dmg.sha256"])
+        let downloads = release.updateDownloads(appName: testAppName)
+        XCTAssertEqual(downloads.map(\.kind), [.diskImage, .zipArchive])
+        XCTAssertEqual(downloads.map(\.asset.name), ["OpenSoundLink-1.3.0.dmg", "OpenSoundLink-1.3.0.zip"])
+        XCTAssertEqual(downloads.map { $0.checksum?.name },
+                       ["OpenSoundLink-1.3.0.dmg.sha256", "OpenSoundLink-1.3.0.zip.sha256"])
+        XCTAssertEqual(downloads.map { $0.localFileName(appName: testAppName, version: SemanticVersion(major: 1, minor: 3)) },
+                       ["OpenSoundLink-1.3.0.dmg", "OpenSoundLink-1.3.0.zip"])
+    }
+
+    func testOnlyOneFormLeavesOneDownload() {
+        XCTAssertEqual(makeRelease(assets: ["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.dmg.sha256"])
+                        .updateDownloads(appName: testAppName).map(\.kind), [.diskImage])
+        XCTAssertEqual(makeRelease(assets: ["OpenSoundLink-1.2.0.zip"]).updateDownloads(appName: testAppName).map(\.kind),
+                       [.zipArchive])
+        XCTAssertEqual(makeRelease(assets: ["Source.tar.gz", "OpenSoundLink-1.2.0.dmg.sha256"])
+                        .updateDownloads(appName: testAppName), [])
+    }
+
+    func testChoosesTheDiskImageLikeTheZip() {
+        XCTAssertEqual(diskImageName(["OpenSoundLink.dmg", "OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.zip"]),
+                       "OpenSoundLink-1.2.0.dmg")
+        XCTAssertEqual(diskImageName(tag: "v1.2", ["OpenSoundLink.dmg", "OpenSoundLink-1.2.0.dmg"]), "OpenSoundLink-1.2.0.dmg")
+        XCTAssertEqual(diskImageName(tag: "1.2.0", ["opensoundlink-1.2.0.DMG"]), "opensoundlink-1.2.0.DMG")
+        // After a rename the new name wins; a copy from before it takes the only image.
+        XCTAssertEqual(diskImageName(["OpenSoundLink-1.2.0.dmg", "Earbuddy-1.2.0.dmg"], appName: "Earbuddy"),
+                       "Earbuddy-1.2.0.dmg")
+        XCTAssertEqual(diskImageName(["Earbuddy-1.2.0.dmg", "Earbuddy-1.2.0.zip"]), "Earbuddy-1.2.0.dmg")
+        XCTAssertEqual(diskImageName(["Other.dmg", "OpenSoundLink-universal.dmg"]), "OpenSoundLink-universal.dmg")
+        // Ambiguous, debug symbols, or missing: none.
+        XCTAssertNil(diskImageName(["Tools.dmg", "Docs.dmg"]))
+        XCTAssertNil(diskImageName(["OpenSoundLink-1.2.0-dSYMs.dmg", "OpenSoundLink-1.2.0.zip"]))
+        XCTAssertNil(diskImageName(["OpenSoundLink-1.2.0.dmg.sha256"]))
+    }
+
+    func testFindsTheDiskImageChecksum() throws {
+        func checksumName(_ names: [String]) throws -> String? {
+            let release = makeRelease(assets: names)
+            return release.checksumAsset(for: try XCTUnwrap(release.appDiskImage(appName: testAppName)))?.name
+        }
+        XCTAssertEqual(try checksumName(["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.zip.sha256",
+                                         "OpenSoundLink-1.2.0.dmg.sha256"]), "OpenSoundLink-1.2.0.dmg.sha256")
+        XCTAssertEqual(try checksumName(["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.sha256"]), "OpenSoundLink-1.2.0.sha256")
+        XCTAssertEqual(try checksumName(["OpenSoundLink-1.2.0.dmg", "SHA256SUMS"]), "SHA256SUMS")
+        // The zip's checksum never stands in for the image's.
+        XCTAssertNil(try checksumName(["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.zip.sha256"]))
+    }
+
+    func testDiskImageNeedsHTTPS() {
+        let release = GitHubRelease(
+            tagName: "v1.2.0",
+            htmlURL: URL(string: "https://github.com/example/OpenSoundLink/releases/tag/v1.2.0")!,
+            assets: [
+                GitHubRelease.Asset(name: "OpenSoundLink-1.2.0.dmg",
+                                    browserDownloadURL: URL(string: "http://example.com/OpenSoundLink-1.2.0.dmg")!, size: 1),
+                GitHubRelease.Asset(name: "OpenSoundLink-1.2.0.zip",
+                                    browserDownloadURL: URL(string: "https://example.com/OpenSoundLink-1.2.0.zip")!, size: 1),
+            ]
+        )
+        XCTAssertNil(release.appDiskImage(appName: testAppName))
+        XCTAssertEqual(release.updateDownloads(appName: testAppName).map(\.asset.name), ["OpenSoundLink-1.2.0.zip"])
     }
 
     func testPrefersTheVersionedZip() {
@@ -475,16 +545,18 @@ final class UpdateDecisionTests: XCTestCase {
         XCTAssertEqual(update.tagName, "v1.2.0")
         XCTAssertEqual(update.title, "OpenSoundLink 1.2.0")
         XCTAssertEqual(update.notesSummary, "What's Changed\n• Faster reconnect")
-        XCTAssertEqual(update.archive.name, "OpenSoundLink-1.2.0.zip")
-        XCTAssertEqual(update.checksum?.name, "OpenSoundLink-1.2.0.zip.sha256")
+        XCTAssertEqual(update.downloads.map(\.asset.name), ["OpenSoundLink-1.2.0.zip"])
+        XCTAssertEqual(update.downloads.first?.checksum?.name, "OpenSoundLink-1.2.0.zip.sha256")
+        XCTAssertTrue(update.canInstall)
         XCTAssertEqual(update.releasePageURL.absoluteString, "https://github.com/example/OpenSoundLink/releases/tag/v1.2.0")
     }
 
     func testOffersTheDecodedSampleTo1_0_0() throws {
         let result = try outcome(GitHubReleaseTests.sampleRelease(), current: "1.0.0")
         guard case .available(let update) = result else { return XCTFail("expected an update, got \(result)") }
-        XCTAssertEqual(update.archive.sha256, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-        XCTAssertEqual(update.checksum?.name, "OpenSoundLink-1.2.0.zip.sha256")
+        let zip = try XCTUnwrap(update.downloads.first { $0.kind == .zipArchive })
+        XCTAssertEqual(zip.asset.sha256, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        XCTAssertEqual(zip.checksum?.name, "OpenSoundLink-1.2.0.zip.sha256")
         XCTAssertEqual(update.publishedAt, Date(timeIntervalSince1970: 1_796_119_240))
         XCTAssertEqual(update.notesSummary, "What's Changed\n• Save settings as scenes\n• Faster reconnect after sleep")
     }
@@ -505,7 +577,7 @@ final class UpdateDecisionTests: XCTestCase {
         guard case .available(let update) = try outcome(beta, current: "1.3.0-alpha.2") else {
             return XCTFail("a beta user should get the next beta")
         }
-        XCTAssertEqual(update.archive.name, "OpenSoundLink-1.3.0-beta.1.zip")
+        XCTAssertEqual(update.downloads.map(\.asset.name), ["OpenSoundLink-1.3.0-beta.1.zip"])
     }
 
     func testBetaUserGetsTheFinalRelease() throws {
@@ -532,9 +604,70 @@ final class UpdateDecisionTests: XCTestCase {
         XCTAssertThrowsError(try outcome(makeRelease(), current: "dev")) {
             XCTAssertEqual($0 as? UpdateCheckError, .unrecognizedVersion("dev"))
         }
-        XCTAssertThrowsError(try outcome(makeRelease(assets: ["Source.tar.gz"]), current: "1.0.0")) {
-            XCTAssertEqual($0 as? UpdateCheckError, .missingArchive(tag: "v1.2.0"))
+    }
+
+    func testOffersTheDiskImageFirst() throws {
+        let release = makeRelease(tag: "v1.3.0", assets: ["OpenSoundLink-1.3.0.dmg", "OpenSoundLink-1.3.0.dmg.sha256",
+                                                          "OpenSoundLink-1.3.0.zip", "OpenSoundLink-1.3.0.zip.sha256"])
+        guard case .available(let update) = try outcome(release, current: "1.2.0") else { return XCTFail("expected an update") }
+        XCTAssertEqual(update.downloads.map(\.kind), [.diskImage, .zipArchive])
+    }
+
+    func testNewerReleaseWithoutADownloadOffersItsPage() throws {
+        // Neither a usable disk image nor a zip: offered with no downloads, so
+        // the settings show Download… (the release page) instead of an error.
+        for assets in [["Source.tar.gz"], [], ["OpenSoundLink-1.2.0.dmg.sha256"]] {
+            guard case .available(let update) = try outcome(makeRelease(assets: assets), current: "1.0.0") else {
+                return XCTFail("expected an update for \(assets)")
+            }
+            XCTAssertFalse(update.canInstall)
+            XCTAssertEqual(update.downloads, [])
+            XCTAssertEqual(update.releasePageURL.absoluteString, "https://github.com/example/OpenSoundLink/releases/tag/v1.2.0")
         }
+        // Still nothing to offer when it isn't newer.
+        XCTAssertEqual(try outcome(makeRelease(assets: []), current: "1.2.0"), .upToDate)
+    }
+}
+
+// MARK: - Which download to try
+
+final class UpdateInstallPlanTests: XCTestCase {
+
+    private func download(_ kind: UpdatePackageKind) -> UpdateDownload {
+        let name = kind.assetName(appName: testAppName, version: "1.3.0")
+        return UpdateDownload(
+            kind: kind,
+            asset: GitHubRelease.Asset(name: name, browserDownloadURL: URL(string: "https://example.com/\(name)")!, size: 1),
+            checksum: nil)
+    }
+
+    func testTriesTheDiskImageThenFallsBackToTheZip() {
+        let dmg = download(.diskImage), zip = download(.zipArchive)
+        XCTAssertEqual(UpdateInstallPlan.nextDownload(in: [dmg, zip], after: []), dmg)
+        XCTAssertEqual(UpdateInstallPlan.nextDownload(in: [dmg, zip], after: [dmg]), zip)
+        XCTAssertNil(UpdateInstallPlan.nextDownload(in: [dmg, zip], after: [dmg, zip]))
+        // A release with only one form has no fallback.
+        XCTAssertNil(UpdateInstallPlan.nextDownload(in: [dmg], after: [dmg]))
+        XCTAssertNil(UpdateInstallPlan.nextDownload(in: [], after: []))
+    }
+
+    func testReportsTheLastFailure() {
+        let dmg = download(.diskImage), zip = download(.zipArchive)
+        let both: [(UpdateDownload, Error)] = [(dmg, UpdateInstallError.diskImageFailed("hdiutil timed out")),
+                                               (zip, UpdateInstallError.checksumMismatch)]
+        XCTAssertEqual(UpdateInstallPlan.errorToReport(both) as? UpdateInstallError, .checksumMismatch)
+        XCTAssertEqual(UpdateInstallPlan.errorToReport(Array(both.prefix(1))) as? UpdateInstallError,
+                       .diskImageFailed("hdiutil timed out"))
+        XCTAssertEqual(UpdateInstallPlan.errorToReport([]) as? UpdateInstallError, .noDownload)
+    }
+
+    func testDiskImageErrorsReadWell() {
+        XCTAssertEqual(UpdateInstallError.diskImageFailed("").errorDescription, "Couldn't open the downloaded disk image.")
+        XCTAssertEqual(UpdateInstallError.diskImageFailed("hdiutil timed out").errorDescription,
+                       "Couldn't open the downloaded disk image: hdiutil timed out")
+        XCTAssertNotNil(UpdateInstallError.noDownload.errorDescription)
+        XCTAssertEqual(UpdatePackageKind.preferenceOrder, [.diskImage, .zipArchive])
+        XCTAssertEqual(UpdatePackageKind.diskImage.assetName(appName: "A", version: "1.0.0"), "A-1.0.0.dmg")
     }
 }
 

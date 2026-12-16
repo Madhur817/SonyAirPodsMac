@@ -3,7 +3,8 @@
 //  OpenSoundLink
 //
 //  The pure logic behind the self-updater: semantic versions, the GitHub
-//  release model, picking the download among a release's assets, reading
+//  release model, picking the downloads among a release's assets (the disk
+//  image first, then the zip), reading
 //  `shasum -a 256` files, mapping GitHub API failures to messages and
 //  validating a downloaded app before it's installed.
 //
@@ -142,12 +143,13 @@ enum ReleaseAssetNaming {
     }
 
     /// `<appName>-<version>.dmg`, e.g. `OpenSoundLink-1.2.0.dmg`: the disk
-    /// image people download by hand. The updater keeps using the zip.
+    /// image people download by hand, and what the updater tries first.
     static func diskImageName(appName: String, version: String) -> String {
         "\(appName)-\(version).dmg"
     }
 
-    /// `<archive>.sha256`, holding `shasum -a 256 <archive>` output.
+    /// `<archive>.sha256`, holding `shasum -a 256 <archive>` output (the
+    /// same for the disk image: `<dmg>.sha256`).
     static func checksumName(archiveName: String) -> String {
         "\(archiveName).sha256"
     }
@@ -277,29 +279,32 @@ struct GitHubRelease: Codable, Equatable {
     /// `.zip` (so a copy from before a rename still finds the renamed
     /// archive). Debug-symbol archives are never picked.
     func appArchive(appName: String) -> Asset? {
-        var versionTexts = [Self.versionText(ofTag: tagName)]
-        if let version = version, !versionTexts.contains(version.description) {
-            versionTexts.append(version.description)
-        }
-        for text in versionTexts {
-            let expected = ReleaseAssetNaming.archiveName(appName: appName, version: text).lowercased()
-            if let asset = secureAssets.first(where: { $0.name.lowercased() == expected }) { return asset }
-        }
-        let zips = secureAssets.filter {
-            let name = $0.name.lowercased()
-            return name.hasSuffix(".zip") && !name.contains("dsym")
-        }
-        let named = zips.filter { !appName.isEmpty && $0.name.lowercased().contains(appName.lowercased()) }
-        let tagVersion = versionTexts[0]
-        return named.first { !tagVersion.isEmpty && $0.name.contains(tagVersion) }
-            ?? named.first
-            ?? (zips.count == 1 ? zips[0] : nil)
+        appAsset(appName: appName, kind: .zipArchive)
     }
 
-    /// The checksum file published for `archive`: `<archive>.sha256` (what the
-    /// release workflow uploads), `<archive minus .zip>.sha256`, or `SHA256SUMS`.
+    /// The disk image for the app called `appName`, chosen like the zip:
+    /// `<appName>-<version>.dmg`, else another `.dmg` whose name contains
+    /// `appName`, else the release's only `.dmg`.
+    func appDiskImage(appName: String) -> Asset? {
+        appAsset(appName: appName, kind: .diskImage)
+    }
+
+    /// What the updater can install from, in the order to try them: the disk
+    /// image, then the zip. Empty when the release has neither (over HTTPS).
+    func updateDownloads(appName: String) -> [UpdateDownload] {
+        UpdatePackageKind.preferenceOrder.compactMap { kind in
+            appAsset(appName: appName, kind: kind).map {
+                UpdateDownload(kind: kind, asset: $0, checksum: checksumAsset(for: $0))
+            }
+        }
+    }
+
+    /// The checksum file published for `archive` (a zip or a disk image):
+    /// `<archive>.sha256` (what the release workflow uploads),
+    /// `<archive minus .zip/.dmg>.sha256`, or `SHA256SUMS`.
     func checksumAsset(for archive: Asset) -> Asset? {
-        let baseName = archive.name.lowercased().hasSuffix(".zip")
+        let lowercased = archive.name.lowercased()
+        let baseName = lowercased.hasSuffix(".zip") || lowercased.hasSuffix(".dmg")
             ? String(archive.name.dropLast(4)) : archive.name
         let candidates = [ReleaseAssetNaming.checksumName(archiveName: archive.name), "\(baseName).sha256",
                           "SHA256SUMS", "SHA256SUMS.txt"]
@@ -307,6 +312,26 @@ struct GitHubRelease: Codable, Equatable {
             if let asset = secureAssets.first(where: { $0.name.lowercased() == candidate }) { return asset }
         }
         return nil
+    }
+
+    private func appAsset(appName: String, kind: UpdatePackageKind) -> Asset? {
+        var versionTexts = [Self.versionText(ofTag: tagName)]
+        if let version = version, !versionTexts.contains(version.description) {
+            versionTexts.append(version.description)
+        }
+        for text in versionTexts {
+            let expected = kind.assetName(appName: appName, version: text).lowercased()
+            if let asset = secureAssets.first(where: { $0.name.lowercased() == expected }) { return asset }
+        }
+        let candidates = secureAssets.filter {
+            let name = $0.name.lowercased()
+            return name.hasSuffix(kind.fileExtension) && !name.contains("dsym")
+        }
+        let named = candidates.filter { !appName.isEmpty && $0.name.lowercased().contains(appName.lowercased()) }
+        let tagVersion = versionTexts[0]
+        return named.first { !tagVersion.isEmpty && $0.name.contains(tagVersion) }
+            ?? named.first
+            ?? (candidates.count == 1 ? candidates[0] : nil)
     }
 
     private static func versionText(ofTag tag: String) -> String {
@@ -371,6 +396,74 @@ enum SHA256Checksum {
     }
 }
 
+// MARK: - Downloads
+
+/// The two forms a release ships the app in.
+enum UpdatePackageKind: String, Equatable, CaseIterable {
+    /// `<app>-<version>.dmg`: mounted read-only, the app copied out.
+    case diskImage
+    /// `<app>-<version>.zip`: what every copy before 1.3.0 installs from.
+    case zipArchive
+
+    /// The disk image first; the zip is the fallback while releases carry it.
+    static let preferenceOrder: [UpdatePackageKind] = [.diskImage, .zipArchive]
+
+    /// `.dmg` or `.zip`.
+    var fileExtension: String {
+        switch self {
+        case .diskImage: return ".dmg"
+        case .zipArchive: return ".zip"
+        }
+    }
+
+    /// For log lines: "disk image" or "zip".
+    var displayName: String {
+        switch self {
+        case .diskImage: return "disk image"
+        case .zipArchive: return "zip"
+        }
+    }
+
+    /// The name the release workflow gives this asset.
+    func assetName(appName: String, version: String) -> String {
+        switch self {
+        case .diskImage: return ReleaseAssetNaming.diskImageName(appName: appName, version: version)
+        case .zipArchive: return ReleaseAssetNaming.archiveName(appName: appName, version: version)
+        }
+    }
+}
+
+/// One way to install an update: a release asset and its checksum file.
+struct UpdateDownload: Equatable {
+    let kind: UpdatePackageKind
+    let asset: GitHubRelease.Asset
+    /// The `.sha256` file published with the asset, if any.
+    let checksum: GitHubRelease.Asset?
+
+    /// The name to save the download under: the workflow's name for the
+    /// version, whatever the asset is called.
+    func localFileName(appName: String, version: SemanticVersion) -> String {
+        kind.assetName(appName: appName, version: version.description)
+    }
+}
+
+/// Which download to try, and what to report when none worked.
+enum UpdateInstallPlan {
+
+    /// The download to try after the ones in `failed` failed: the next in
+    /// `downloads` (the disk image, then the zip), or nil when none is left.
+    static func nextDownload(in downloads: [UpdateDownload], after failed: [UpdateDownload]) -> UpdateDownload? {
+        downloads.first { !failed.contains($0) }
+    }
+
+    /// The error to show once every download failed: the last one's (the
+    /// zip's, when there is one, since that path has the longest record),
+    /// or `noDownload` when there was nothing to try.
+    static func errorToReport(_ failures: [(UpdateDownload, Error)]) -> Error {
+        failures.last?.1 ?? UpdateInstallError.noDownload
+    }
+}
+
 // MARK: - Check results
 
 /// A newer release the updater can install.
@@ -383,9 +476,13 @@ struct AvailableUpdate: Equatable {
     let notesSummary: String
     let releasePageURL: URL
     let publishedAt: Date?
-    let archive: GitHubRelease.Asset
-    /// The `.sha256` file published with the archive, if any.
-    let checksum: GitHubRelease.Asset?
+    /// What to install from, in order (`GitHubRelease.updateDownloads`).
+    /// Empty when the release has no usable disk image or zip: then the
+    /// release page is offered for downloading by hand.
+    let downloads: [UpdateDownload]
+
+    /// There's something the updater can install by itself.
+    var canInstall: Bool { !downloads.isEmpty }
 }
 
 enum UpdateCheckOutcome: Equatable {
@@ -423,7 +520,6 @@ enum UpdateCheckError: Error, Equatable, LocalizedError {
     case httpStatus(Int)
     case invalidResponse
     case unrecognizedVersion(String)
-    case missingArchive(tag: String)
 
     var errorDescription: String? {
         switch self {
@@ -443,8 +539,6 @@ enum UpdateCheckError: Error, Equatable, LocalizedError {
             return "GitHub sent a response the updater couldn't read."
         case .unrecognizedVersion(let text):
             return "“\(text)” isn't a version number the updater understands."
-        case .missingArchive(let tag):
-            return "Release \(tag) has no .zip of the app to download."
         }
     }
 }
@@ -454,10 +548,14 @@ enum UpdateInstallError: Error, Equatable, LocalizedError {
     case checksumUnavailable
     case checksumMismatch
     case extractionFailed(String)
+    /// hdiutil couldn't mount the disk image (or timed out).
+    case diskImageFailed(String)
     case appNotFound
     case wrongBundleIdentifier(String?)
     case notNewer(String?)
     case invalidSignature
+    /// The release has neither a disk image nor a zip to install from.
+    case noDownload
 
     var errorDescription: String? {
         switch self {
@@ -471,6 +569,9 @@ enum UpdateInstallError: Error, Equatable, LocalizedError {
             return "The download doesn't match its published checksum, so it wasn't installed."
         case .extractionFailed(let detail):
             return detail.isEmpty ? "Couldn't unzip the download." : "Couldn't unzip the download: \(detail)"
+        case .diskImageFailed(let detail):
+            return detail.isEmpty ? "Couldn't open the downloaded disk image."
+                : "Couldn't open the downloaded disk image: \(detail)"
         case .appNotFound:
             return "The download doesn't contain the app."
         case .wrongBundleIdentifier(let found):
@@ -479,6 +580,8 @@ enum UpdateInstallError: Error, Equatable, LocalizedError {
             return "The downloaded app (version \(found ?? "unknown")) isn't newer than this one, so it wasn't installed."
         case .invalidSignature:
             return "The downloaded app's code signature is broken, so it wasn't installed."
+        case .noDownload:
+            return "This release has no download the updater can install. Download it from the release page."
         }
     }
 }
@@ -538,7 +641,9 @@ enum UpdateCheck {
     }
 
     /// Compares the latest release with the running version of the app
-    /// called `appName` (its CFBundleName, which names the release's zip).
+    /// called `appName` (its CFBundleName, which names the release's assets).
+    /// A newer release with no usable disk image or zip is still offered,
+    /// with no downloads, so its page can be opened instead.
     static func outcome(for release: GitHubRelease, currentVersion: String,
                         appName: String) throws -> UpdateCheckOutcome {
         // /releases/latest never returns these, but never offer one if it does.
@@ -552,9 +657,6 @@ enum UpdateCheck {
         // A pre-release tag that wasn't marked as one only reaches beta users.
         if latest.isPreRelease && !current.isPreRelease { return .upToDate }
         guard latest > current else { return .upToDate }
-        guard let archive = release.appArchive(appName: appName) else {
-            throw UpdateCheckError.missingArchive(tag: release.tagName)
-        }
         let name = release.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return .available(AvailableUpdate(
             version: latest,
@@ -563,8 +665,7 @@ enum UpdateCheck {
             notesSummary: ReleaseNotes.plainSummary(release.body ?? ""),
             releasePageURL: release.htmlURL,
             publishedAt: release.publishedAt,
-            archive: archive,
-            checksum: release.checksumAsset(for: archive)
+            downloads: release.updateDownloads(appName: appName)
         ))
     }
 

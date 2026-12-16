@@ -68,6 +68,27 @@ jobs:
           # built and checked on every push so it can be tried before a release.
           packaging/dmg/make_dmg.sh "$APP" "$APP_NAME.dmg"
 
+      - name: Install from the disk image (the updater's code, on the real dmg)
+        run: |
+          set -euo pipefail
+          # Runs UpdatePackage.swift as the updater does: mount the image
+          # read-only and hidden, copy the app out with ditto, check its bundle
+          # ID, version and code signature, detach. Fails if the test skipped.
+          INFO="build/Build/Products/Release/$APP_NAME.app/Contents/Info.plist"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO"; }
+          OSL_TEST_DMG="$PWD/$APP_NAME.dmg" OSL_TEST_APP_NAME="$APP_NAME" \
+            OSL_TEST_BUNDLE_ID="$(plist CFBundleIdentifier)" \
+            OSL_TEST_VERSION="$(plist CFBundleShortVersionString)" \
+            swift test --filter DiskImageInstallTests 2>&1 | tee dmg-test.log
+          grep -E "testInstallsFromTheBuiltDiskImage.*' passed" dmg-test.log
+          if grep -E "testInstallsFromTheBuiltDiskImage.*' skipped" dmg-test.log; then
+            echo "::error::The disk image test was skipped"; exit 1
+          fi
+          # Nothing of ours is left attached.
+          if hdiutil info | grep -F "DiskImageInstallTests"; then
+            echo "::error::A test disk image is still attached"; exit 1
+          fi
+
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.APP_NAME }}-app

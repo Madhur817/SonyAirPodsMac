@@ -6,7 +6,9 @@
 // framing, ACK state machine, command payloads, device session; OPPO /
 // OnePlus / realme; Nothing / CMF; Soundcore), the scene logic and scene
 // automation built on them, the
-// updater's version/release logic and the "Move to Applications" decision.
+// updater's version/release logic, its disk image and zip handling (tested
+// against a real disk image when OSL_TEST_DMG names one) and the "Move to
+// Applications" decision.
 // The app itself is built from the Xcode project (see project.yml).
 //
 import PackageDescription
@@ -23,8 +25,9 @@ let package = Package(
             name: "UpdateCore",
             path: "OpenSoundLink/Updates",
             // The controller and its settings view need AppKit/SwiftUI; they're built by the app target.
+            // UpdatePackage.swift (mount, copy, verify) needs only Foundation and Security.
             exclude: ["UpdateController.swift", "UpdatesSettingsSection.swift", "ApplicationMover.swift"],
-            sources: ["UpdateVersion.swift", "InstallLocation.swift"]
+            sources: ["UpdateVersion.swift", "InstallLocation.swift", "UpdatePackage.swift"]
         ),
         .testTarget(
             name: "UpdateCoreTests",
