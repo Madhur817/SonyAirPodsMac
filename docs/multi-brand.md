@@ -2,13 +2,14 @@
 
 OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`) and the Nothing / CMF driver (`Brands/Nothing/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO and Nothing drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`) and the Anker Soundcore driver (`Brands/Soundcore/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing and Soundcore drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Research, this design, the OPPO / OnePlus / realme core with tests | done |
 | 1b | The Nothing / CMF core with tests ([section 1b](#1b-research-nothing-and-cmf)) | done |
-| 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO and Nothing drivers | done |
+| 1c | The Soundcore core with tests ([section 1c](#1c-research-anker-soundcore)) | done |
+| 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO, Nothing and Soundcore drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
 ---
@@ -90,7 +91,7 @@ Gestures (`0108` / `0401`), game mode and other switches (`010D` / `0403`), cust
 
 ## 1b. Research: Nothing and CMF
 
-Nothing's earbuds and headphones and those of its CMF sub-brand share one protocol, the one the Nothing X app speaks. The phase 1 core is in `OpenSoundLink/Brands/Nothing/`, tested like the OPPO core and not wired into the app yet.
+Nothing's earbuds and headphones and those of its CMF sub-brand share one protocol, the one the Nothing X app speaks. The core is in `OpenSoundLink/Brands/Nothing/`, tested like the OPPO core; phase 2 wired it into the app.
 
 ### Sources
 
@@ -177,6 +178,83 @@ In-ear detection on/off (`C00E` / `F004 01 01 <on>`), gestures (`C018` / `F003`)
 
 ---
 
+## 1c. Research: Anker Soundcore
+
+Anker's Soundcore earbuds and headphones share one RFCOMM protocol, the one the Soundcore app uses. The control channel is easy to reach. The hard part is that each model lays out its state differently.
+
+### Sources
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) `lib/src/devices/soundcore/` (commit `b9d2bab`, checked 2026-12-16) | GPL-3.0-or-later | A complete implementation for about 40 models: framing, a state parser and the writes for each model. Its tests replay state packets recorded from real devices (from GitHub and Flathub issues), and `tools/soundcore-device-faker` has a state per model |
+| [QuickBuds](https://github.com/spizganed/QuickBuds) `docs/SOUNDCORE-PROTOCOL.md`, `core/src/soundcore/models.rs` (commit `da2cb83`, checked 2026-12-16) | GPL-3.0 | A port of OpenSCQ30 that puts each model's state in one table of field offsets. Its author tested it on a Space A40. Used here to cross-check the offsets |
+| Gadgetbridge | AGPL-3.0 | Not used. OpenSCQ30 covers more models and its licence allows porting |
+
+OpenSCQ30 is GPL-3.0-or-later, so the core in `OpenSoundLink/Brands/Soundcore/` is a port of it with attribution: each file header credits it, and README credits it. Every offset in the model table was checked in Python against the recorded packets, and the unit tests replay those same packets.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM.** One long-lived channel; the buds push battery and sound-mode changes at any time.
+- Vendor SDP service `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx`: the last 5 hex digits name the model, for example `…2E7B3936` on a Space A40. OpenSCQ30 matches the UUID with a mask over its low 20 bits.
+- Plain SPP `00001101-…` is used only when the device lists no vendor service (OpenSCQ30's fallback; the Liberty 2 Pro+ only has SPP). QuickBuds found that a Space A40 that lists the vendor service sends no state over SPP. An empty SDP list gives no candidates, because the vendor UUID's suffix can't be guessed. The adapter has to run an SDP query first: OpenSCQ30 notes that macOS fills the SDP cache only after the device's info pane in System Settings has been opened.
+- Detection uses the vendor UUID prefix first, then the name: "Soundcore …", "Anker Soundcore …", or a series name followed by a model ("Liberty 4 NC", "Space A40", "Life Q30"). A bare "Life" or "Space" is not evidence, and neither is plain SPP.
+- No settle delay: OpenSCQ30 sends the state request as soon as the channel opens. It resends a request twice (after 0.5 s and 1 s). The core uses the shared policy: 1 s, at most 2 retries.
+
+### Framing
+
+```
+<direction 5> <command 2> <length u16 LE> <body> <checksum>
+```
+
+The survey's summary (host `08 EE 00 00 00`, buds `09 FF 00 00 01`, `cmd16 len16 payload sum8`) is right, with one correction: the length counts the **whole frame**, direction and checksum included (body + 10), not the payload.
+
+- The checksum is the sum of every byte before it, direction included, mod 256. Only the Motion+ speaker (A3116) sends no checksum; it isn't covered.
+- There is no escaping, no sequence number and no ACK layer. The buds answer each request with a frame of the same command; writes get an empty one.
+- Example: `08 EE 00 00 00 01 01 0A 00 02` asks for the state.
+- The parser looks for the buds' direction header and waits for the whole frame. It drops a frame with a bad checksum or an impossible length and resyncs on the next header.
+
+### Commands the core uses
+
+| Function | Request | Reply / push |
+|---|---|---|
+| State (the handshake) | `01 01` | `01 01 <state>`, laid out per model (below) |
+| Firmware and serial | `01 05`, only when the state matches no table entry | `01 05 <1 or 2 versions "04.19"> <serial, 16 chars>` |
+| Battery | — | Push `01 03 <level>` (headphones) or `<L> <R>`; newer firmware adds 1 or 2 bytes (a Space A40 sends 3). The scale is per model |
+| Charging | — | Push `01 04 <01 = charging>`, 1 byte or L R |
+| Sound modes | `06 81 <the whole group>` with the fields we change; the buds answer with an empty `06 81` | Push `06 01 <group>` |
+| EQ preset | `02 81 <id u16 LE> <bands × channels>`; a band byte is tenths of a dB + 120; 10-band models add the hidden bands 0 and −12.0 dB | Empty `02 81` |
+| TWS status | — | Push `01 02`, ignored |
+
+Init: the state request; the model comes from the serial number in it (16 characters that start with the model number, `3936…`). If no table entry matches, the core sends `01 05` for the firmware and serial. Then it sends queued changes. The core reads the state back after every write, because an empty answer is not proof, and re-reads it every 5 minutes, because the case battery comes only with the state.
+
+There is **no wear report**: Soundcore has only a wear-detection *setting* (`01 81`), so `wear` stays nil.
+
+### Model differences (the hard part)
+
+Every model puts battery, firmware, serial, EQ and the sound-mode group at different offsets in the state. The battery scale differs (0–5, 0–10, 0–100), the sound-mode group is 4–8 bytes with its own meaning per model, and the EQ write takes one of several shapes. So everything comes from a table (`SoundcoreModelCatalog`), keyed by the serial number in the state. The vendor UUID suffix and the exact name give a hint before the state arrives. A model missing from the table still shows its firmware version, but no battery (its offsets and scale are unknown), no noise control and no EQ.
+
+Phase 1 has 5 entries. Each has a state packet recorded from that model:
+
+| Entry (model numbers) | State offsets | Noise control | EQ | Evidence |
+|---|---|---|---|---|
+| Life Q30 (A3028; Life Tune A3029 shares the layout) | battery 0 (level, charging; 0–5), EQ 2, modes 35 (4 bytes), firmware 39, serial 44 | Off, Transparency, NC: byte 0 only; byte 1 (transport / outdoor / indoor) is kept | 22 presets, `02 81`, 1 × 8 | Two user packets (OpenSCQ30 GitHub #141, Flathub #34), plus a recorded Q30 battery push |
+| Space Q45 (A3040) | level 0 (0–5, no charging byte), firmware 2, serial 7, modes 49 (6) | Adds NC Automatic (ANC mode byte 3: 0 manual, 1 adaptive). Two-step writes | Not offered: the write carries HearID | OpenSCQ30's "known good" packet |
+| Space A40 (A3936) | L R Lc Rc 2 (0–5), firmware 6 (×2), serial 16, modes 117 (6), case 124 (0–10) | NC Light / Medium / Deep = weak / moderate / strong (byte 1 high nibble 1–3), plus Automatic | Not offered | Known-good packet, GitHub #157, QuickBuds on hardware |
+| Liberty 4 NC (A3947) | L R Lc Rc 2, firmware 6, serial 16, modes 126 (7), case 139 (0–5) | NC and NC Automatic; its transport mode shows as NC. Two-step writes | Not offered | Known-good packet |
+| Life P3 (A3939), Life Note 3 (A3933) | L R Lc Rc 2, firmware 6, serial 16, EQ 32, modes 116 (4), case 125 (optional tail) | Off, Transparency, NC | 22 presets, `02 81`, 2 × 10 | A recorded Life P3 packet |
+
+How the modes map: byte 0 of every group is 0 NC, 1 transparency, 2 normal (Off). Plain Noise Cancelling sets manual mode on models that have an ANC mode byte and keeps the strength. The 1–5 manual strengths of the Q45 and Liberty 4 NC don't map onto `HeadsetNoiseLevel`, so they're kept as they are and not offered (phase 2 extra). The Q45 and Liberty 4 NC take an NC sub-mode only while NC is already on (OpenSCQ30 `MigrationSteps`), so the core switches to NC first and then sends the sub-mode in a second write. A sound-mode or EQ value outside the known ones is never sent.
+
+No `HeadsetDriver` capability fields were added: the brand case `.soundcore` and its detection rule are the only changes to `Brands/Common`.
+
+### Phase-2 candidates and what's not in phase 1
+
+- **Models:** Life Q35 (A3027; same layout as the Q30 in OpenSCQ30's code, but no recorded packet), Liberty 4 (A3953; a variable-length gap in its state), P40i (A3955; no recorded packet), Liberty 4 Pro (A3954; 0–100 battery), Space One (A3035), Liberty 5 (A3957), Liberty 3 Pro (A3952), Liberty Air 2 Pro (A3951), and the rest of OpenSCQ30's list. Add each with a recorded packet and a test that replays it. QuickBuds' `models.rs` is a compact cross-check.
+- **EQ on HearID models** (Q45, A40, Liberty 4 NC): the `03 87` write repeats the HearID block from the state, whose layout is per model. Custom EQ bands.
+- Manual ANC strength 1–5, transparency mode and level, wind-noise reduction, button actions (`04 81`), the noise-control cycle (`06 82`), auto power off (`01 86`), LDAC (`01 FF`), dual connection (`0B xx`), gaming mode, touch tone and the other one-byte settings. All are documented in the same sources.
+
+---
+
 ## 2. Research: the other brands
 
 Survey of open-source work, checked by cloning each project and reading its licence file. Gadgetbridge findings come from the 2024-12 GitHub mirror.
@@ -185,7 +263,7 @@ Survey of open-source work, checked by cloning each project and reading its lice
 |---|---|---|---|---|---|
 | **Samsung Galaxy Buds** | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
 | **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (22 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0); ear (web) (AGPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 fsn payload [crc16]`, all LE; CRC-16/MODBUS when control bit `0x20` is set (verified: [section 1b](#1b-research-nothing-and-cmf)) | Battery, ANC levels / adaptive / transparency, in-ear, EQ | IOBluetooth. Easy; core done |
-| **Anker Soundcore** | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8` | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
+| **Anker Soundcore** (core done, [1c](#1c-research-anker-soundcore)) | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8`; the length counts the whole frame | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
 | **Huawei / Honor FreeBuds** | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
 | **Xiaomi / Redmi Buds** | Gadgetbridge (Redmi Buds 5 Pro); BudsLink; redmi-buds-linux, MibudsControllerforLinux (MIT) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [00] seq payload EF`; **a challenge-response authentication with a custom cipher comes first** | Battery, ANC modes and strength, EQ | IOBluetooth. Medium (re-implement the auth from GPL/MIT sources) |
 | **Bose** | [bosectl](https://github.com/aaronsb/bosectl) (MIT; already runs on macOS through IOBluetooth); based-connect (GPL-3.0, QC35 era); Gadgetbridge (QC35) | RFCOMM SPP / `00000000-DECA-FADE-DECA-DEAFDECACAFF`, channel 2 or 8 | BMAP `block func operator len payload`, no checksum | Battery, CNC 0–10 and modes, 3-band EQ, buttons, multipoint | IOBluetooth. Easy; proven on macOS |
@@ -200,7 +278,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 ### Brand order
 
 1. OPPO / OnePlus / realme: core done (phase 1).
-2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models. Nothing / CMF: core done (phase 1b).
+2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models. Nothing / CMF: core done (phase 1b); Soundcore: core done (phase 1c).
 3. Samsung Galaxy Buds and Bose: RFCOMM, well documented; Bose is already proven on macOS.
 4. Huawei / Honor, Sennheiser (GAIA), Xiaomi / Redmi (authentication).
 5. JBL: needs the BLE transport.
@@ -269,7 +347,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
 3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
 
-Plain SPP is never evidence on its own. Phase 1 covers Sony, the OPPO family and Nothing / CMF; each new driver adds its rule and a test.
+Plain SPP is never evidence on its own. Phase 1 covers Sony, the OPPO family, Nothing / CMF and Soundcore; each new driver adds its rule and a test.
 
 ### File layout
 
@@ -280,8 +358,11 @@ OpenSoundLink/Brands/
 │             OPPOModels.swift (per-model bits), OPPODeviceSession.swift (the driver)
 ├── Nothing/  NothingProtocol.swift (UUID, framing, CRC, parser), NothingCommands.swift (payloads, decoders),
 │             NothingModels.swift (per-model modes and presets), NothingDeviceSession.swift (the driver)
+├── Soundcore/ SoundcoreProtocol.swift (UUIDs, framing, parser), SoundcoreCommands.swift (payloads, decoders),
+│             SoundcoreModels.swift (per-model state layouts), SoundcoreDeviceSession.swift (the driver)
 └── Sony/     (phase 2: today's Bluetooth/Sony*.swift, minus the IOBluetooth adapter)
-Tests/HeadsetCoreTests/   OPPO and Nothing payload, model and session tests, FakeOPPOBuds, FakeNothingBuds
+Tests/HeadsetCoreTests/   OPPO, Nothing and Soundcore payload, model and session tests, FakeOPPOBuds, FakeNothingBuds,
+                          FakeSoundcoreBuds
 ```
 
 `Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO` and `Nothing` prefixes.
@@ -323,7 +404,8 @@ Where the code departs from the plan:
 - **Scenes on other brands.** `SceneHeadset` is what the scene logic and `SceneAutomationEngine` need from a headset: a Sony headset answers from its `SonyDeviceStatus` (unchanged rules), other brands from `HeadsetSnapshot` (`plan(for:)`: the noise mode at the scene's level or the mode's first option, a listed EQ preset, extras fitted to the headset). Band levels are applied on Sony only. A scene's summary names EQ presets with Sony's names, since a scene doesn't record its brand.
 - **URL scheme and Shortcuts.** `AutomationCommand` keeps `setSoundMode(SoundMode)`; on other brands it maps through `SoundMode.headsetSelection` (Ambient Sound → transparency) to the first option of that mode. `ambient/<n>` is Sony-only.
 - **⌥⌘A** cycles Sony's modes exactly as before, and other brands' `noiseControl.modes` in the driver's order (levels skipped).
-- **Not done:** the popover's now-playing row (Sony's lives on My Device, as before), Soundcore (not on main yet: it goes into `HeadsetController`'s factory and `HeadsetDiscovery.enabledBrands` like Nothing).
+- **Soundcore's service UUID** ends in a per-model suffix, so discovery reads every 128-bit service class UUID from the cached SDP records, and the transport re-reads them after an SDP query (a full query when none is known yet).
+- **Not done:** the popover's now-playing row (Sony's lives on My Device, as before).
 
 ### What the popover and window need, for every brand
 
@@ -363,3 +445,14 @@ The Nothing core is tested the same way, against simulated buds built from the d
 - CMF listening modes and the payload-only CRC on CMF Buds Pro 2.
 - Multipoint: that the Mac can keep the control channel while a phone with Nothing X is also connected.
 
+### Soundcore
+
+The Soundcore core is tested against simulated buds that replay state packets recorded from real devices, not against real buds. Someone needs to confirm on hardware:
+
+- The connect path on macOS: that IOBluetooth opens the vendor service (running an SDP query when the cache is empty), and that plain SPP is never picked for a model that lists the vendor service.
+- The state handshake on each table entry (Life Q30, Space Q45, Space A40, Liberty 4 NC, Life P3), and whether any of them needs a settle delay after the channel opens.
+- Noise-control writes and read-back on each entry. The two-step writes of the Space Q45 and Liberty 4 NC come from OpenSCQ30's code, not from a capture. Also check that a `06 01` push follows a write.
+- Battery pushes and their extra bytes (the Space A40 sends 3), the case battery with the lid open and closed, and whether the 5-minute state re-read is often enough.
+- EQ preset writes on the Life Q30 and Life P3, including a Life P3 with only one bud connected (the state then has the second channel as `FF`).
+- Model identification: the serial prefixes (the Q30 family reports 3028 or 3029) and the vendor UUID suffix `B` + model number (seen only on the Space A40 so far).
+- Multipoint: whether a Mac and a phone can both hold the vendor channel.

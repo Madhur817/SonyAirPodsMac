@@ -8,8 +8,9 @@
 //  bytes (`HeadsetTransport`), and how a connected device is matched to a
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
-//  Sony (Brands/Sony) and OPPO / OnePlus / realme (Brands/OPPO) implement
-//  it; the app's HeadsetController runs whichever the connected device needs.
+//  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
+//  (Brands/Nothing) and Soundcore (Brands/Soundcore) implement it; the app's
+//  HeadsetController runs whichever the connected device needs.
 //
 //  Foundation-only: built by the `HeadsetCore` SwiftPM target and tested on
 //  Linux. Not thread-safe: use from the main thread, like the Sony session.
@@ -25,6 +26,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case sony
     /// OPPO, OnePlus and realme (the "HeyMelody" / "realme Link" protocol).
     case oppoFamily
+    /// Anker Soundcore.
+    case soundcore
     /// Nothing and its CMF sub-brand (the Nothing X protocol).
     case nothing
 
@@ -32,6 +35,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         switch self {
         case .sony: return "Sony"
         case .oppoFamily: return "OPPO, OnePlus, realme"
+        case .soundcore: return "Soundcore"
         case .nothing: return "Nothing, CMF"
         }
     }
@@ -472,6 +476,10 @@ enum HeadsetBrandDetector {
         for uuid in OPPOProtocol.vendorServiceUUIDs where uuids.contains(uuid) {
             return Match(brand: .oppoFamily, evidence: .serviceUUID(uuid))
         }
+        // Soundcore's vendor service ends in a per-model suffix.
+        if let uuid = uuids.sorted().first(where: SoundcoreProtocol.isVendorServiceUUID) {
+            return Match(brand: .soundcore, evidence: .serviceUUID(uuid))
+        }
         if uuids.contains(NothingProtocol.serviceUUID) {
             return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
         }
@@ -480,6 +488,9 @@ enum HeadsetBrandDetector {
         }
         if OPPOProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .oppoFamily, evidence: .name)
+        }
+        if SoundcoreProtocol.nameLooksLikeSoundcore(device.name) {
+            return Match(brand: .soundcore, evidence: .name)
         }
         if NothingProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .nothing, evidence: .name)

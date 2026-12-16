@@ -27,6 +27,10 @@ final class RFCOMMTransport: NSObject {
         /// SDP service UUIDs, tried in this order. Plain SPP is used only when
         /// the device lists none of the others.
         var uuids: [String]
+        /// For services whose UUID depends on the model (Soundcore): reads
+        /// the UUIDs to try from the device's SDP records, again after an SDP
+        /// query. nil = `uuids` is fixed.
+        var resolveUUIDs: ((IOBluetoothDevice) -> [String])? = nil
         /// For the trace: "MDR", "OPPO"…
         var name: String
         /// Shown when the device has none of the services.
@@ -173,8 +177,9 @@ final class RFCOMMTransport: NSObject {
     /// others is there: too many devices list it.
     private func channelCandidates() -> [ChannelCandidate] {
         var result: [ChannelCandidate] = []
-        let specific = service.uuids.filter { $0.uppercased() != Self.serialPortUUID }
-        let fallback = service.uuids.filter { $0.uppercased() == Self.serialPortUUID }
+        let uuids = currentUUIDs
+        let specific = uuids.filter { $0.uppercased() != Self.serialPortUUID }
+        let fallback = uuids.filter { $0.uppercased() == Self.serialPortUUID }
         for group in [specific, fallback] where result.isEmpty {
             for uuidString in group {
                 guard let uuid = Self.sdpUUID(uuidString),
@@ -187,6 +192,10 @@ final class RFCOMMTransport: NSObject {
             }
         }
         return result
+    }
+
+    private var currentUUIDs: [String] {
+        service.resolveUUIDs?(device) ?? service.uuids
     }
 
     /// IOBluetoothDevice async SDP callback (informal protocol).
@@ -227,8 +236,10 @@ final class RFCOMMTransport: NSObject {
             guard !sdpQueryInFlight else { return }
             sdpQueryInFlight = true
             log("no cached \(service.name) service record; running SDP query")
-            let uuids = service.uuids.compactMap(Self.sdpUUID)
-            let status = device.performSDPQuery(self, uuids: uuids)
+            let uuids = currentUUIDs.compactMap(Self.sdpUUID)
+            // A model-specific service can't be named before its record is
+            // known: then ask for every record.
+            let status = uuids.isEmpty ? device.performSDPQuery(self) : device.performSDPQuery(self, uuids: uuids)
             if status != kIOReturnSuccess {
                 sdpQueryInFlight = false
                 openFailed("Service discovery failed (\(status)).", retry: true)

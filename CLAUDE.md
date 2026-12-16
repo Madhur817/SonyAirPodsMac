@@ -3,7 +3,7 @@
 ## Role & Objective
 Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLink: a free (GPL-3.0), lightweight, native macOS menu-bar companion for wireless headphones that replicates the seamless UX of Apple's AirPods on macOS. It supports Sony headphones and earbuds today (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N). The name is deliberately neither Sony- nor Mac-specific: other brands and platforms may follow.
 
-**Other brands: wired in, untested on hardware.** `docs/multi-brand.md` has the research, the brand-neutral design and how phase 2 was done. `OpenSoundLink/Brands/` holds `Common/` (the brand-neutral model, `HeadsetDriver`, `HeadsetBrandDetector`), `Sony/` (the MDR core; `SonyDeviceSession` is a `HeadsetDriver`), `OPPO/` (OPPO / OnePlus / realme) and `Nothing/` (Nothing / CMF). The app starts a driver only for a device the detector names (Sony first; other brands need an audio device class; plain SPP is never evidence). Sony must not regress: its bytes, timing, views and stored scenes stay as they are. Keep `Brands/` Foundation-only, keep its type names prefixed (`Headset…`, `Sony…`, `OPPO…`, `Nothing…`; the app target compiles it into the same module), and never guess a model's noise-control bits.
+**Other brands: wired in, untested on hardware.** `docs/multi-brand.md` has the research, the brand-neutral design and how phase 2 was done. `OpenSoundLink/Brands/` holds `Common/` (the brand-neutral model, `HeadsetDriver`, `HeadsetBrandDetector`), `Sony/` (the MDR core; `SonyDeviceSession` is a `HeadsetDriver`), `OPPO/` (OPPO / OnePlus / realme), `Nothing/` (Nothing / CMF) and `Soundcore/` (Anker Soundcore, ported from OpenSCQ30). The app starts a driver only for a device the detector names (Sony first; other brands need an audio device class; plain SPP is never evidence). Sony must not regress: its bytes, timing, views and stored scenes stay as they are. Keep `Brands/` Foundation-only, keep its type names prefixed (`Headset…`, `Sony…`, `OPPO…`, `Nothing…`, `Soundcore…`; the app target compiles it into the same module), and never guess a model's noise-control bits.
 
 ## 1. Product & UX Requirements
 - **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + an `NSPopover` in the style of the AirPods controls in Control Center: device header with battery rings (L/R/Case), sound-mode pills, ambient level, EQ, DSEE, Speak-to-Chat, button controls, paired devices, a Scenes card once scenes exist, then Settings… and Quit. The icon hides while no headphones are connected (setting, on by default).
@@ -36,7 +36,8 @@ OpenSoundLink/
 │                 RFCOMMTransport.swift (IOBluetooth channel, reconnect series; section 4.6)
 ├── Brands/       Foundation-only drivers: Common/ (HeadsetDriver.swift: snapshot, extras, driver/transport protocols,
 │                 HeadsetBrandDetector), Sony/ (SonyDeviceSession.swift: all MDR protocol logic, +HeadsetDriver,
-│                 SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift), OPPO/, Nothing/
+│                 SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift), OPPO/, Nothing/,
+│                 Soundcore/
 ├── Models/       HeadsetState.swift (ObservableObject; main thread only; Sony fields plus the brand-neutral snapshot)
 ├── Scenes/       SoundScene.swift (model, what a scene saves and sends, JSON storage; Foundation-only),
 │                 SceneStore.swift (ObservableObject; main thread only)
@@ -48,7 +49,7 @@ OpenSoundLink/
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its Foundation-only decisions)
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, snapshot, scene and automation tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
-Tests/HeadsetCoreTests/     OPPO and Nothing cores, brand detection, scenes on other brands
+Tests/HeadsetCoreTests/     OPPO, Nothing and Soundcore cores, brand detection, scenes on other brands
 Tests/UpdateCoreTests/      updater logic tests
 packaging/dmg/              make_dmg.sh (builds and checks the disk image with dmgbuild), dmg_settings.py (window layout),
                             check_dmg_layout.py, make_background.py (draws background.png and @2x)

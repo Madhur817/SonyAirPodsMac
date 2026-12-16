@@ -67,7 +67,7 @@ final class HeadsetDiscovery: NSObject {
     private static let audioVideoMajorClass: BluetoothDeviceClassMajor = 0x04
 
     /// The brands the app starts a driver for.
-    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing]
+    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing, .soundcore]
 
     /// Which protocol `device` speaks, or nil if it isn't a headset we support.
     static func match(_ device: IOBluetoothDevice) -> HeadsetBrandDetector.Match? {
@@ -81,13 +81,49 @@ final class HeadsetDiscovery: NSObject {
     }
 
     /// The control-service UUIDs the detector knows that the device's cached
-    /// SDP records list.
-    private static func cachedServiceUUIDs(of device: IOBluetoothDevice) -> [String] {
-        HeadsetBrandDetector.knownServiceUUIDs.filter { uuid in
+    /// SDP records list, plus Soundcore's model-specific ones.
+    static func cachedServiceUUIDs(of device: IOBluetoothDevice) -> [String] {
+        let known = HeadsetBrandDetector.knownServiceUUIDs.filter { uuid in
             guard let sdp = RFCOMMTransport.sdpUUID(uuid) else { return false }
             return device.getServiceRecord(for: sdp) != nil
         }
+        return known + serviceClassUUIDs(of: device).filter(SoundcoreProtocol.isVendorServiceUUID)
     }
+
+    /// What a Soundcore driver should try: its vendor services in the cached
+    /// SDP records, else plain SPP if listed (SoundcoreProtocol's rule).
+    static func soundcoreServiceUUIDs(of device: IOBluetoothDevice) -> [String] {
+        var listed = serviceClassUUIDs(of: device)
+        if let spp = RFCOMMTransport.sdpUUID(SoundcoreProtocol.serialPortServiceUUID),
+           device.getServiceRecord(for: spp) != nil {
+            listed.append(SoundcoreProtocol.serialPortServiceUUID)
+        }
+        return SoundcoreProtocol.serviceCandidates(listed: listed)
+    }
+
+    /// Every 128-bit service class UUID (attribute 0x0001) in the device's
+    /// cached SDP records, as uppercase strings.
+    private static func serviceClassUUIDs(of device: IOBluetoothDevice) -> [String] {
+        guard let records = device.services as? [IOBluetoothSDPServiceRecord] else { return [] }
+        var result: [String] = []
+        for record in records {
+            guard let element = record.getAttributeDataElement(serviceClassIDListAttribute),
+                  let list = element.getArrayValue() as? [IOBluetoothSDPDataElement] else { continue }
+            for item in list {
+                // 16- and 32-bit UUIDs are Bluetooth SIG ones, never a vendor's.
+                guard let value = item.getUUIDValue() else { continue }
+                let bytes = [UInt8](value as Data)
+                guard bytes.count == 16 else { continue }
+                let uuid = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                                       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                                       bytes[15])).uuidString
+                if !result.contains(uuid) { result.append(uuid) }
+            }
+        }
+        return result
+    }
+
+    private static let serviceClassIDListAttribute: BluetoothSDPServiceAttributeID = 0x0001
 
     // MARK: Notifications
 

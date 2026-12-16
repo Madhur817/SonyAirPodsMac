@@ -300,6 +300,20 @@ final class HeadsetController: NSObject {
                 missingMessage: "These earbuds don't expose the Nothing X control service.",
                 noAnswerMessage: "The earbuds didn't answer. If Nothing X is open on your phone, close it."))
             startDriver(NothingDeviceSession(deviceName: name, transport: transport, timing: .live), transport: transport)
+        case .soundcore:
+            // The vendor service's UUID ends in a model suffix, so it's read
+            // from the device's SDP records (again after a query).
+            let listed = HeadsetDiscovery.soundcoreServiceUUIDs(of: newDevice)
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: listed,
+                resolveUUIDs: { HeadsetDiscovery.soundcoreServiceUUIDs(of: $0) },
+                name: "Soundcore",
+                missingMessage: "These earbuds don't expose the Soundcore control service.",
+                noAnswerMessage: "The earbuds didn't answer. If the Soundcore app is open on your phone, close it."))
+            let driver = SoundcoreDeviceSession(deviceName: name,
+                                                serviceUUIDs: HeadsetDiscovery.cachedServiceUUIDs(of: newDevice),
+                                                transport: transport, timing: .live)
+            startDriver(driver, transport: transport)
         }
     }
 
