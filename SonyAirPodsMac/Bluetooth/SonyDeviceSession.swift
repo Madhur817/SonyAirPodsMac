@@ -388,7 +388,7 @@ final class SonyDeviceSession {
             guard let self = self, self.soundModeAwaitingLayout,
                   let version = self.status.protocolVersion else { return }
             self.soundModeAwaitingLayout = false
-            self.ancLayout = .defaultLayout(for: version)
+            self.ancLayout = .defaultLayout(for: version, soundControl: self.status.soundControl)
             self.trace("no ANC reply; using default layout \(self.ancLayout.map { "\($0)" } ?? "")")
             self.send(.applySoundMode, version: version)
         }
@@ -453,10 +453,16 @@ final class SonyDeviceSession {
             if let layout = ancLayout {
                 engine.send(SonyCommand.soundModeRequest(layout: layout))
             } else {
-                // v2 models use one of two ANC sub-commands. Ask with both;
-                // the reply tells us which one this headset speaks.
-                engine.send(SonyCommand.soundModeRequest(layout: .v2(subcode: 0x15, hasWindByte: false)))
-                engine.send(SonyCommand.soundModeRequest(layout: .v2(subcode: 0x17, hasWindByte: false)))
+                // v2 models use one of several ANC sub-commands: 0x15/0x17 with
+                // noise cancelling, 0x22/0x21 for ambient-only models. Ask with
+                // all of them (most likely first); the reply tells us which one
+                // this headset speaks. Headsets ignore sub-commands they lack.
+                let nc: [SonyANCLayout] = [.v2(subcode: 0x15, hasWindByte: false),
+                                           .v2(subcode: 0x17, hasWindByte: false)]
+                let ambient: [SonyANCLayout] = [.v2AmbientOnly(subcode: SonyANCLayout.ambientSeamlessSubcode),
+                                                .v2AmbientOnly(subcode: SonyANCLayout.ambientOnOffSubcode)]
+                let order = status.soundControl == .noiseCancellingAndAmbient ? nc + ambient : ambient + nc
+                for layout in order { engine.send(SonyCommand.soundModeRequest(layout: layout)) }
             }
         }
     }
@@ -505,8 +511,18 @@ final class SonyDeviceSession {
                          rightLevel: rightLevel, rightCharging: rightCharging)
 
         case let .soundMode(mode, focusOnVoice, level, layout):
+            if layout.isAmbientOnly, let known = ancLayout, !known.isAmbientOnly,
+               status.soundControl == .noiseCancellingAndAmbient {
+                // A noise-cancelling layout already answered; keep it.
+                return
+            }
             if ancLayout != layout { trace("ANC layout learned: \(layout)") }
             ancLayout = layout
+            if layout.isAmbientOnly, status.soundControl == .noiseCancellingAndAmbient {
+                trace("headset has no noise cancelling; showing ambient sound only")
+                status.soundControl = .ambientOnly
+                if status.soundMode == .noiseCancelling { status.soundMode = .off }
+            }
 
             if soundModeAwaitingLayout {
                 // The user already picked a mode; apply it rather than showing

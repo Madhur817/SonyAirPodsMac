@@ -125,8 +125,64 @@ final class SonyDeviceSessionTests: XCTestCase {
     // MARK: Models without noise cancelling (WF-C510)
 
     private static let wfC510 = FakeSonyHeadset.Model(
-        version: .v2, isEarbuds: true, ancLayout: .v2(subcode: 0x17, hasWindByte: false),
+        version: .v2, isEarbuds: true, ancLayout: .v2AmbientOnly(subcode: 0x22),
         dualBatteryCode: 0x01, answersFeatureQueries: false)
+
+    func testWFC510UsesAmbientOnlySubcommand() {
+        connect(name: "WF-C510", model: Self.wfC510)
+        headset.soundMode = .off
+        attachAndSettle()
+        XCTAssertEqual(session.status.soundMode, .off)
+
+        session.setAmbientLevel(12)
+        session.setSoundMode(.ambientSound)
+        headset.run()
+        XCTAssertEqual(headset.soundMode, .ambientSound)
+        XCTAssertEqual(headset.ambientLevel, 12)
+        XCTAssertEqual(headset.ancSets.last, [0x68, 0x22, 0x01, 0x01, 0x00, 12])
+        XCTAssertEqual(headset.rejectedANCSets, [])
+        XCTAssertEqual(session.status.soundMode, .ambientSound)
+        XCTAssertEqual(session.status.ambientLevel, 12)
+
+        session.setSoundMode(.off)
+        headset.run()
+        XCTAssertEqual(headset.soundMode, .off)
+        XCTAssertEqual(headset.ancSets.last?[3], 0x00)
+    }
+
+    func testAmbientOnlyModelIsDetectedWithoutKnownName() {
+        connect(name: "My Earbuds", model: Self.wfC510)
+        XCTAssertEqual(session.status.soundControl, .noiseCancellingAndAmbient)
+        attachAndSettle()
+        XCTAssertEqual(session.status.soundControl, .ambientOnly)
+        XCTAssertNotEqual(session.status.soundMode, .noiseCancelling)
+    }
+
+    func testAmbientOnOffSubcommand() {
+        var model = Self.wfC510
+        model.ancLayout = .v2AmbientOnly(subcode: 0x21)
+        connect(name: "WF-C510", model: model)
+        headset.soundMode = .off
+        attachAndSettle()
+
+        session.setSoundMode(.ambientSound)
+        headset.run()
+        XCTAssertEqual(headset.soundMode, .ambientSound)
+        XCTAssertEqual(headset.ancSets.last, [0x68, 0x21, 0x01, 0x01, 0x00, 0x01])
+    }
+
+    func testWFC510ModeChangeBeforeFirstReplyUsesAmbientOnlyDefault() {
+        var model = Self.wfC510
+        model.answersANCQuery = false
+        connect(name: "WF-C510", model: model)
+        headset.soundMode = .off
+        session.setSoundMode(.ambientSound)
+        headset.run()
+        scheduler.fireAll() // layout timeout
+        headset.run()
+        XCTAssertEqual(headset.soundMode, .ambientSound)
+        XCTAssertEqual(headset.ancSets.last?[1], 0x22)
+    }
 
     func testWFC510ShowsAllThreeBatteries() {
         connect(name: "WF-C510", model: Self.wfC510)
@@ -159,8 +215,9 @@ final class SonyDeviceSessionTests: XCTestCase {
         session.setSoundMode(.noiseCancelling) // ignored
         headset.run()
         XCTAssertEqual(headset.soundMode, .ambientSound)
-        XCTAssertFalse(headset.ancSets.contains { $0.count > 4 && $0[3] == 0x01 && $0[4] == 0x00 },
-                       "sent a noise-cancelling command: \(headset.ancSets)")
+        XCTAssertEqual(headset.ancSets.count, 3, "the NC request must not be sent")
+        XCTAssertTrue(headset.ancSets.allSatisfy { $0[1] == 0x22 },
+                      "sent a noise-cancelling command: \(headset.ancSets)")
     }
 
     func testUnansweredFeaturesAreMarkedUnsupported() {

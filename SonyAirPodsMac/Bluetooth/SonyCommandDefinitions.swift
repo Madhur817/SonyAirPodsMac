@@ -179,11 +179,28 @@ enum SonyANCLayout: Equatable {
     case v1(windNoiseVariant: Bool)
     /// v2: `68 <15|17> 01 <on> <ambient> [<wind>] <voice> <level>` (7 or 8 bytes).
     case v2(subcode: UInt8, hasWindByte: Bool)
+    /// v2 models without noise cancelling (e.g. WF-C510):
+    /// `68 <22|21> 01 <on> <voice> <level | on>` (6 bytes).
+    /// `0x22` ("ASM seamless") carries an ambient level; `0x21` is on/off only.
+    case v2AmbientOnly(subcode: UInt8)
 
-    static func defaultLayout(for version: SonyProtocolVersion) -> SonyANCLayout {
+    static let ambientSeamlessSubcode: UInt8 = 0x22
+    static let ambientOnOffSubcode: UInt8 = 0x21
+
+    /// True for layouts that can't express noise cancelling.
+    var isAmbientOnly: Bool {
+        if case .v2AmbientOnly = self { return true }
+        return false
+    }
+
+    static func defaultLayout(for version: SonyProtocolVersion,
+                              soundControl: SoundControlSupport = .noiseCancellingAndAmbient) -> SonyANCLayout {
         switch version {
         case .v1: return .v1(windNoiseVariant: false)
-        case .v2: return .v2(subcode: 0x15, hasWindByte: false)
+        case .v2:
+            return soundControl == .noiseCancellingAndAmbient
+                ? .v2(subcode: 0x15, hasWindByte: false)
+                : .v2AmbientOnly(subcode: ambientSeamlessSubcode)
         }
     }
 }
@@ -258,6 +275,7 @@ enum SonyCommand {
         switch layout {
         case .v1: return [MDRPayload.ancGet, 0x02]
         case .v2(let subcode, _): return [MDRPayload.ancGet, subcode]
+        case .v2AmbientOnly(let subcode): return [MDRPayload.ancGet, subcode]
         }
     }
 
@@ -292,6 +310,12 @@ enum SonyCommand {
             bytes.append(voice)
             bytes.append(level)
             return bytes
+
+        case .v2AmbientOnly(let subcode):
+            // Noise cancelling doesn't exist here; anything but ambient is off.
+            let on: UInt8 = mode == .ambientSound ? 0x01 : 0x00
+            let last = subcode == SonyANCLayout.ambientOnOffSubcode ? on : level
+            return [MDRPayload.ancSet, subcode, 0x01, on, voice, last]
         }
     }
 
@@ -417,6 +441,13 @@ enum SonyPayloadDecoder {
 
     /// v2: `67 <15|17> <x> <on> <ambient> [<wind>] <voice> <level>`
     private static func decodeANCv2(_ p: [UInt8]) -> SonyDeviceEvent? {
+        if p.count == 6, p[1] == SonyANCLayout.ambientSeamlessSubcode || p[1] == SonyANCLayout.ambientOnOffSubcode {
+            // [cmd, sub, valueChangeStatus, on, voice, level | onOff]
+            let mode: SoundMode = p[3] != 0 ? .ambientSound : .off
+            let level = p[1] == SonyANCLayout.ambientSeamlessSubcode ? Int(p[5]) : 0
+            return .soundMode(mode, focusOnVoice: p[4] != 0, ambientLevel: level,
+                              layout: .v2AmbientOnly(subcode: p[1]))
+        }
         guard p.count == 7 || p.count == 8, p[1] == 0x15 || p[1] == 0x17 else { return nil }
         let hasWindByte = p[1] == 0x17 && p.count == 8
         let mode: SoundMode

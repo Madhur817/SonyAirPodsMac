@@ -313,6 +313,23 @@ final class SonyCommandTests: XCTestCase {
         XCTAssertNil(SoundMode.off.next(in: []))
     }
 
+    func testAmbientOnlyANCPayloads() {
+        let seamless = SonyANCLayout.v2AmbientOnly(subcode: 0x22)
+        XCTAssertEqual(SonyCommand.soundModeRequest(layout: seamless), [0x66, 0x22])
+        XCTAssertEqual(SonyCommand.setSoundMode(.ambientSound, focusOnVoice: true, ambientLevel: 7, layout: seamless),
+                       [0x68, 0x22, 0x01, 0x01, 0x01, 0x07])
+        XCTAssertEqual(SonyCommand.setSoundMode(.off, focusOnVoice: true, ambientLevel: 7, layout: seamless),
+                       [0x68, 0x22, 0x01, 0x00, 0x00, 0x07])
+        XCTAssertEqual(SonyCommand.setSoundMode(.ambientSound, focusOnVoice: false, ambientLevel: 7,
+                                                layout: .v2AmbientOnly(subcode: 0x21)),
+                       [0x68, 0x21, 0x01, 0x01, 0x00, 0x01])
+        XCTAssertEqual(SonyPayloadDecoder.decode([0x69, 0x22, 0x00, 0x01, 0x01, 0x0F], version: .v2),
+                       .soundMode(.ambientSound, focusOnVoice: true, ambientLevel: 15, layout: seamless))
+        XCTAssertEqual(SonyPayloadDecoder.decode([0x67, 0x21, 0x00, 0x00, 0x00, 0x00], version: .v2),
+                       .soundMode(.off, focusOnVoice: false, ambientLevel: 0, layout: .v2AmbientOnly(subcode: 0x21)))
+        XCTAssertEqual(SonyANCLayout.defaultLayout(for: .v2, soundControl: .ambientOnly), seamless)
+    }
+
     func testSoundControlSupportByModel() {
         XCTAssertEqual(SoundControlSupport.forModel(named: "WF-C510"), .ambientOnly)
         XCTAssertEqual(SoundControlSupport.forModel(named: "WF-C500"), .none)

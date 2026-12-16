@@ -180,6 +180,7 @@ final class FakeSonyHeadset: SonyTransport {
             switch model.ancLayout {
             case .v1: return p[1] == 0x02 ? [ancState(MDRPayload.ancReply)] : []
             case .v2(let subcode, _): return p[1] == subcode ? [ancState(MDRPayload.ancReply)] : []
+            case .v2AmbientOnly(let subcode): return p[1] == subcode ? [ancState(MDRPayload.ancReply)] : []
             }
 
         case MDRPayload.ancSet:
