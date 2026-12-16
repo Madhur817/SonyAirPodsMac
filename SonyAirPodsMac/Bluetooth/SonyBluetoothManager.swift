@@ -116,22 +116,34 @@ final class SonyBluetoothManager: NSObject {
     func diagnosticsReport() -> String {
         let info = Bundle.main.infoDictionary
         let appVersion = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
-        var header = [
-            "SonyAirPodsMac \(appVersion) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
-            "Device: \(state.deviceName.isEmpty ? "none" : state.deviceName)  connected: \(state.isDeviceConnected)",
-            session?.diagnosticsSummary ?? "No session",
-            "UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)",
-            "Battery: single=\(describe(state.battery)) L=\(describe(state.leftBattery)) "
-                + "R=\(describe(state.rightBattery)) case=\(describe(state.caseBattery))",
-            "Controls: buttons=\(state.buttonFunctions.map { "\($0.left.rawValue)/\($0.right.rawValue)" } ?? "-")"
-                + " ambientButton=\(state.ambientButtonCycle.map { "\($0)" } ?? "-")"
-                + " touch=\(state.touchSensorEnabled.map { "\($0)" } ?? "-")"
-                + " pairedDevices=\(state.pairedDevices.map { "\($0.count)" } ?? "-")",
-            "RFCOMM candidates: " + candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }.joined(separator: ", ")
-        ]
+        let device = state.deviceName.isEmpty ? "none" : state.deviceName
+        let battery = "Battery: single=\(describe(state.battery)) L=\(describe(state.leftBattery)) "
+            + "R=\(describe(state.rightBattery)) case=\(describe(state.caseBattery))"
+        let channels: [String] = candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }
+        var header: [String] = []
+        header.append("SonyAirPodsMac \(appVersion) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        header.append("Device: \(device)  connected: \(state.isDeviceConnected)")
+        header.append(session?.diagnosticsSummary ?? "No session")
+        header.append("UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)")
+        header.append(battery)
+        header.append(controlsSummary())
+        header.append("RFCOMM candidates: " + channels.joined(separator: ", "))
         if let error = state.lastError { header.append("Last error: \(error)") }
         return header.joined(separator: "\n") + "\n\n--- trace (TX = Mac to headset, RX = headset to Mac) ---\n"
             + DiagnosticLog.shared.text
+    }
+
+    private func controlsSummary() -> String {
+        var buttons = "-"
+        if let b = state.buttonFunctions { buttons = b.left.rawValue + "/" + b.right.rawValue }
+        var ambient = "-"
+        if let c = state.ambientButtonCycle { ambient = String(describing: c) }
+        var touch = "-"
+        if let t = state.touchSensorEnabled { touch = String(t) }
+        var paired = "-"
+        if let d = state.pairedDevices { paired = String(d.count) }
+        return "Controls: buttons=" + buttons + " ambientButton=" + ambient
+            + " touch=" + touch + " pairedDevices=" + paired
     }
 
     private func describe(_ reading: BatteryReading?) -> String {
