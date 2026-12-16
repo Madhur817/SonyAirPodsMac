@@ -1,0 +1,72 @@
+name: Build macOS app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Protocol unit tests
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (Release, universal, ad-hoc signed)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project SonyAirPodsMac.xcodeproj \
+            -scheme SonyAirPodsMac \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            build | tee build.log
+
+      - name: Check for compiler warnings
+        run: |
+          if grep -E "^/.*\.swift:[0-9]+:[0-9]+: warning:" build.log; then
+            echo "::warning::Swift compiler warnings found (listed above)"
+          fi
+
+      - name: Package
+        run: |
+          APP=build/Build/Products/Release/SonyAirPodsMac.app
+          codesign --verify --deep --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/SonyAirPodsMac"
+          ditto -c -k --keepParent "$APP" SonyAirPodsMac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonyAirPodsMac-app
+          path: SonyAirPodsMac.zip
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
