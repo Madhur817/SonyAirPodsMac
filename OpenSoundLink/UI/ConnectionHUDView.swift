@@ -55,11 +55,11 @@ struct ConnectionHUDView: View {
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .foregroundStyle(Color.accentColor)
-                } else if state.soundControl != .none {
+                } else if let mode = state.noiseModeDisplay {
                 HStack(spacing: 5) {
-                    Image(systemName: state.soundMode.symbolName)
+                    Image(systemName: mode.symbolName)
                         .font(.system(size: 11, weight: .semibold))
-                    Text(state.soundMode.displayName)
+                    Text(mode.title)
                         .font(.system(size: 12, weight: .medium))
                 }
                 .foregroundStyle(reason == .modeChanged ? Color.accentColor : Color.secondary)
@@ -100,11 +100,16 @@ struct ConnectionHUDView: View {
         .accessibilityLabel(accessibilityText)
     }
 
+    /// Sony's mode name as before (also on models without sound modes).
+    private var modeName: String {
+        state.isSony ? state.soundMode.displayName : (state.noiseModeDisplay?.title ?? "")
+    }
+
     private var accessibilityText: String {
         var parts: [String]
         switch reason {
-        case .connected: parts = [state.deviceName, "connected", state.soundMode.displayName]
-        case .modeChanged: parts = [state.deviceName, "sound mode changed", state.soundMode.displayName]
+        case .connected: parts = [state.deviceName, "connected", modeName]
+        case .modeChanged: parts = [state.deviceName, "sound mode changed", modeName]
         case .sceneApplied(let name): parts = [state.deviceName, "scene \(name) applied"]
         }
         if state.deviceForm == .earbuds {

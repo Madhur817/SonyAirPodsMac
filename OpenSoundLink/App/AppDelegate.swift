@@ -196,7 +196,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         var tooltip = state.isDeviceConnected ? state.deviceName : "No headphones connected"
         if state.isDeviceConnected {
-            tooltip += " — \(state.soundMode.displayName)"
+            if state.isSony {
+                tooltip += " — \(state.soundMode.displayName)"
+            } else if let mode = state.noiseModeDisplay {
+                tooltip += " — \(mode.title)"
+            }
             if let battery = state.primaryBattery { tooltip += " — \(battery.level)%" }
         }
         button.toolTip = tooltip
@@ -243,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPopover() {
         guard let button = statusItem?.button else { return }
-        // Sony closes the control channel when idle; reopen it and refresh
+        // Headsets close the control channel when idle; reopen it and refresh
         // battery/mode every time the user looks.
         bluetooth.ensureControlChannel()
         bluetooth.refreshStatus()
@@ -268,7 +272,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Hotkey
 
     private func cycleSoundMode() {
-        guard bluetooth.cycleSoundMode() != nil else {
+        // Sony: Noise Cancelling → Ambient Sound → Off, as always. Other
+        // brands: their modes in the driver's order (levels skipped).
+        guard bluetooth.cycleNoiseControl() != nil else {
             NSSound.beep()
             return
         }

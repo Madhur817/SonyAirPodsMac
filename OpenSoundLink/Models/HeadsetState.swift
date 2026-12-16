@@ -155,6 +155,19 @@ final class HeadsetState: ObservableObject {
         return function.title
     }
 
+    // MARK: Noise control, any brand
+
+    /// The current sound mode's name and SF Symbol, for the HUD and the menu
+    /// bar tooltip: Sony's names on a Sony headset, else the brand-neutral
+    /// ones. nil when the headset has no modes (or hasn't reported one).
+    var noiseModeDisplay: (title: String, symbolName: String)? {
+        if isSony {
+            return soundControl == .none ? nil : (soundMode.displayName, soundMode.symbolName)
+        }
+        guard let current = snapshot.noiseControl?.current else { return nil }
+        return (current.title, current.mode.symbolName)
+    }
+
     // MARK: Scenes
 
     /// What scenes save from and fit to: the Sony status for a Sony headset,
@@ -176,7 +189,16 @@ final class HeadsetState: ObservableObject {
     var adaptiveAmbient: Bool? { status.adaptiveAmbient }
 
     var wearingStatusTitle: String? {
-        status.wearingStatus.map { $0.title(for: deviceForm) }
+        if isSony { return status.wearingStatus.map { $0.title(for: deviceForm) } }
+        guard let wear = snapshot.wear else { return nil }
+        if let onHead = wear.onHead { return onHead ? "On Head" : "Not Worn" }
+        switch (wear.leftInEar, wear.rightInEar) {
+        case (true?, true?): return "In Both Ears"
+        case (false?, true?): return "Left Earbud Out"
+        case (true?, false?): return "Right Earbud Out"
+        case (false?, false?): return "Not in Ears"
+        default: return nil
+        }
     }
 
     /// "72 dB", or why there's no reading.

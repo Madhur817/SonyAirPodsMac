@@ -26,6 +26,23 @@ struct SoundPage: View {
             if !state.isDeviceConnected {
                 NotConnectedSection()
             } else {
+                if !state.isSony {
+                    if let style = state.snapshot.soundStyle {
+                        Section {
+                            HeadsetChoicePicker(title: "Listening Mode", choice: style) { manager.setSoundStyle(id: $0) }
+                            if let error = style.error {
+                                Text(error).font(.callout).foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    if let equalizer = state.snapshot.equalizer {
+                        Section("Equalizer") {
+                            HeadsetEqualizerPicker(equalizer: equalizer, onSelect: { manager.setEqualizerPreset(id: $0) },
+                                                   title: "Preset")
+                        }
+                    }
+                    HeadsetExtrasSection(state: state, manager: manager, page: .sound)
+                }
                 if let modes = state.status.listeningModes { listeningSection(modes) }
                 if state.supportsEqualizer != false { equalizerSection }
                 if hasQualitySettings { qualitySection }
@@ -262,6 +279,9 @@ struct VoicePage: View {
             if !state.isDeviceConnected {
                 NotConnectedSection()
             } else {
+                if !state.isSony {
+                    HeadsetExtrasSection(state: state, manager: manager, page: .voice)
+                }
                 if state.supportsSpeakToChat != false {
                     Section {
                         Toggle(isOn: Binding(get: { state.speakToChatEnabled },
@@ -311,6 +331,19 @@ struct ControlsPage: View {
             if !state.isDeviceConnected {
                 NotConnectedSection()
             } else {
+                if !state.isSony {
+                    if let wearing = state.wearingStatusTitle {
+                        Section("Wearing") {
+                            LabeledContent {
+                                Text(wearing)
+                            } label: {
+                                RowLabel("Wearing Status", detail: "From the earbuds' sensors")
+                            }
+                        }
+                    }
+                    HeadsetExtrasSection(state: state, manager: manager, page: .controls)
+                    HeadsetExtrasSection(state: state, manager: manager, page: .device, title: "Device")
+                }
                 if state.hasButtonControls { buttonsSection }
                 wearingSection
                 let toggles = state.status.generalSettings.filter { $0.isBoolean && $0.value != nil }

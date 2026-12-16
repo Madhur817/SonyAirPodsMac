@@ -127,6 +127,15 @@ struct MainWindowView: View {
         // Scenes can be edited without headphones; applying one needs them.
         var sections: [MainSection] = [.device, .scenes]
         guard state.isDeviceConnected else { return sections + MainSection.appSections }
+        if !state.isSony {
+            // Other brands: pages for what their snapshot has.
+            let snapshot = state.snapshot
+            func has(_ page: HeadsetSettingsPage) -> Bool { snapshot.extras.contains { $0.page == page } }
+            if snapshot.equalizer != nil || snapshot.soundStyle != nil || has(.sound) { sections.append(.sound) }
+            if has(.voice) { sections.append(.voice) }
+            if has(.controls) || has(.device) || snapshot.wear != nil { sections.append(.controls) }
+            return sections + MainSection.appSections
+        }
         let status = state.status
         if state.supportsEqualizer != false || state.supportsDSEE != false || status.connectionPriority != nil {
             sections.append(.sound)

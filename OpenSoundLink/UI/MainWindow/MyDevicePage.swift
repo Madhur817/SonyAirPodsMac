@@ -22,6 +22,7 @@ struct MyDevicePage: View {
                 }
             }
             if state.isDeviceConnected {
+                if !state.isSony { otherBrandSections }
                 if state.soundControl != .none { soundModeSection }
                 if state.status.playbackState != nil || state.status.volume != nil {
                     NowPlayingSection(state: state, manager: manager)
@@ -81,6 +82,23 @@ struct MyDevicePage: View {
                 Toggle(isOn: Binding(get: { state.focusOnVoice }, set: { manager.setFocusOnVoice($0) })) {
                     RowLabel("Focus on Voice", detail: "Lets voices through more clearly than other sounds")
                 }
+            }
+        }
+    }
+
+    /// Noise control and the EQ preset of a brand other than Sony.
+    @ViewBuilder
+    private var otherBrandSections: some View {
+        if let control = state.snapshot.noiseControl {
+            Section("Sound Mode") {
+                NoiseControlPills(control: control) { manager.setNoiseControl($0) }
+                    .padding(.vertical, 2)
+                NoiseLevelPicker(control: control) { manager.setNoiseControl($0) }
+            }
+        }
+        if let equalizer = state.snapshot.equalizer {
+            Section("Sound") {
+                HeadsetEqualizerPicker(equalizer: equalizer) { manager.setEqualizerPreset(id: $0) }
             }
         }
     }

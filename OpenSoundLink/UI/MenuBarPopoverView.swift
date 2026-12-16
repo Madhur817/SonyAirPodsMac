@@ -33,14 +33,23 @@ struct MenuBarPopoverView: View {
             header
 
             if state.isDeviceConnected {
-                if state.soundControl != .none {
-                    soundModeSection
+                if state.isSony {
+                    if state.soundControl != .none {
+                        soundModeSection
+                    }
+                    if state.soundMode == .ambientSound, state.soundControl != .none {
+                        ambientSection
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                    settingsSection
+                } else {
+                    if let control = state.snapshot.noiseControl {
+                        noiseControlSection(control)
+                    }
+                    if hasGenericSettings {
+                        genericSettingsSection
+                    }
                 }
-                if state.soundMode == .ambientSound, state.soundControl != .none {
-                    ambientSection
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-                settingsSection
                 if !scenes.scenes.isEmpty {
                     scenesSection
                 }
@@ -174,6 +183,47 @@ struct MenuBarPopoverView: View {
             settingRow(title: "Focus on Voice", symbol: "person.wave.2",
                        isOn: Binding(get: { state.focusOnVoice },
                                      set: { manager.setFocusOnVoice($0) }))
+        }
+        .padding(10)
+        .background(cardBackground)
+    }
+
+    // MARK: Other brands
+
+    private func noiseControlSection(_ control: HeadsetNoiseControlState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Sound Mode")
+            NoiseControlPills(control: control) { manager.setNoiseControl($0) }
+            NoiseLevelPicker(control: control) { manager.setNoiseControl($0) }
+                .controlSize(.small)
+        }
+    }
+
+    private var hasGenericSettings: Bool {
+        state.snapshot.equalizer != nil || state.snapshot.extras.contains { $0.page == .sound }
+    }
+
+    /// The EQ preset and the brand's sound settings.
+    private var genericSettingsSection: some View {
+        VStack(spacing: 8) {
+            if let equalizer = state.snapshot.equalizer {
+                HStack {
+                    Label("Equalizer", systemImage: "slider.vertical.3")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    HeadsetEqualizerPicker(equalizer: equalizer) { manager.setEqualizerPreset(id: $0) }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        .controlSize(.small)
+                }
+            }
+            ForEach(state.snapshot.extras.filter { $0.page == .sound }) { setting in
+                HeadsetSettingRow(setting: setting) { manager.set(settingID: setting.id, value: $0) }
+                    .font(.system(size: 12, weight: .medium))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
         }
         .padding(10)
         .background(cardBackground)
@@ -460,14 +510,14 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
                     .lineLimit(2)
-            } else if state.soundControl != .none {
+            } else if let hint = hotkeyHint {
                 HStack(spacing: 4) {
                     Text("⌥⌘A")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
-                    Text(state.soundControl == .ambientOnly ? "toggles Ambient Sound" : "cycles sound modes")
+                    Text(hint)
                         .font(.system(size: 10))
                         .lineLimit(1)
                 }
@@ -502,6 +552,16 @@ struct MenuBarPopoverView: View {
     }
 
     // MARK: Helpers
+
+    /// What ⌥⌘A does on this headset, or nil if nothing.
+    private var hotkeyHint: String? {
+        if state.isSony {
+            guard state.soundControl != .none else { return nil }
+            return state.soundControl == .ambientOnly ? "toggles Ambient Sound" : "cycles sound modes"
+        }
+        guard let modes = state.snapshot.noiseControl?.modes, modes.count > 1 else { return nil }
+        return "cycles sound modes"
+    }
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
