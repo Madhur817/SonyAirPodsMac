@@ -7,23 +7,28 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLi
 - **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + an `NSPopover` in the style of the AirPods controls in Control Center: device header with battery rings (L/R/Case), sound-mode pills, ambient level, EQ, DSEE, Speak-to-Chat, button controls, paired devices, a Scenes card once scenes exist, then Settings… and Quit. The icon hides while no headphones are connected (setting, on by default).
 - **Main window** (`MainWindowController`, opened from the popover's Settings…, ⌘, or by reopening the app), laid out like System Settings: the device at the top of the sidebar (like the Apple Account row; selecting it shows My Device), then Scenes, Sound, Voice, Controls, Connections, Settings, Activity, About with coloured icon tiles. Pages are grouped `Form`s with standard controls; the page title sits in the title bar. My Device shows a small, static device glyph (SF Symbol, no Sony artwork) with the batteries. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
 - **Scenes:** named sets of sound settings (sound mode with ambient level and Focus on Voice, EQ preset with the band levels of an editable preset, DSEE, Speak-to-Chat), kept as a JSON array in UserDefaults (`savedScenes`). A scene saves only what the headset reports. Applying one sends what the current headset has (support not reported yet counts as present, as elsewhere in the UI) through the session, so it queues while the channel reconnects, and skips the rest. Edited on the Scenes page; the popover only shows buttons that apply them, and only while a headset is connected.
+- **Scene rules** (Scenes page, Automation section; JSON array in UserDefaults under `sceneRules`): apply a scene when headphones connect (any, or one by address; a specific rule wins over "any"), when an app is frontmost (by bundle ID; when it leaves: restore the settings captured before it (default), keep them, or apply another scene; moving between two rule apps restores what was there before the first), or at a time on chosen weekdays (a time missed by more than 10 min, e.g. asleep, is skipped). A manual change (the headset leaving the last automatic settings, or a shortcut/URL/Shortcuts command) and any other rule firing cancel the pending restore: the newer settings win until the next trigger. Our own app coming to the front (popover, window) is ignored. Automatic changes show no HUD. Decisions live in `SceneAutomationEngine` (Foundation-only, tested); `AutomationController` feeds it and applies through `SonyBluetoothManager.applyScene`.
+- **Driving the app from outside:** ⌃⌥⌘S cycles the saved scenes (HUD with the scene name, not over the open popover). URL scheme = lowercased product name (`$(PRODUCT_NAME:lower)` in Info.plist): `scene/<name|id|next>`, `mode/<noise-cancelling|ambient|off|next>`, `ambient/<1-20>` (switches to Ambient Sound at that level); parsed by `AutomationCommand` (Foundation-only), anything else ignored. App Intents (`ShortcutsActions.swift`): Apply Scene (`SceneEntity`), Set Sound Mode, Get Battery Levels; they run in the app via `AutomationController.shared` and wait up to 6 s for a headset.
 - **Native look:** system accent colour and standard controls, no custom colour theme or 3D model. `NSVisualEffectView` (`.popover` / `.hudWindow`), SF Symbols (`headphones` / `earbuds`).
 - **Floating connection HUD:** a borderless, non-activating `NSPanel` at the top-right of the active screen, showing the device name and glyph, a battery ring with %, and the sound mode. It dismisses itself after 3.0 s.
-- **Global shortcut ⌥⌘A** cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD.
+- **Global shortcuts:** ⌥⌘A cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD; ⌃⌥⌘S cycles the saved scenes.
 - **Local first:** no accounts, no analytics; the headset is reached over Bluetooth Classic RFCOMM only. The one network use is the updater: an anonymous GET of the latest GitHub release about once a day (can be turned off), plus downloading an update. Never add other network calls.
 
 ## 2. Tech Stack
-- macOS 13.0+, SwiftUI, AppKit, IOBluetooth, CoreAudio, Carbon (hotkeys). Swift 5 language mode.
+- macOS 13.0+, SwiftUI, AppKit, IOBluetooth, CoreAudio, Carbon (hotkeys), App Intents (Shortcuts). Swift 5 language mode.
 - The Xcode project is generated from `project.yml` (XcodeGen). Never commit the `.xcodeproj`.
-- `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`.
-- Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon.
-- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`, plus the scene logic `Scenes/SoundScene.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`, `InstallLocation.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. `SonyMDRCore`'s path is the whole `OpenSoundLink/` folder: add new top-level items there to its `exclude` list, or SwiftPM warns about unhandled files. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
+- `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`, `CFBundleURLTypes` (the URL scheme).
+- Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon, AppIntents.
+- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`, plus the scene logic `Scenes/SoundScene.swift` and `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`, `InstallLocation.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. `SonyMDRCore`'s path is the whole `OpenSoundLink/` folder: add new top-level items there to its `exclude` list, or SwiftPM warns about unhandled files. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
 
 ## 3. Architecture
 ```text
 OpenSoundLink/
 ├── App/          OpenSoundLinkApp.swift, AppDelegate.swift (status item, popover, ConnectionHUDController),
 │                 MainWindowController.swift
+├── Automation/   SceneAutomation.swift (rules, storage, SceneAutomationEngine; Foundation-only), AutomationURL.swift
+│                 (URL scheme parsing; Foundation-only), AutomationController.swift (@MainActor: watches apps,
+│                 clock, headset; shortcut/URL/intent commands), SceneRulesSection.swift, ShortcutsActions.swift
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
 │                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
@@ -35,7 +40,7 @@ OpenSoundLink/
 │                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift,
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its Foundation-only decisions)
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol, session and scene tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
+Tests/OpenSoundLinkTests/   protocol, session, scene and automation tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template (filled in by the Release workflow)
 packaging/release-notes/    <version>.md: the hand-written start of each release's notes (section 6)
