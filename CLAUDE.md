@@ -34,6 +34,7 @@ OpenSoundLink/
 Tests/OpenSoundLinkTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template (filled in by the Release workflow)
+packaging/icon/make_icon.py draws the app icon (plain shapes; no SF Symbols, which their licence bars from app icons) into OpenSoundLink/Assets.xcassets
 ```
 
 ## 4. Sony MDR Protocol (RFCOMM) — corrected and verified

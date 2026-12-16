@@ -1,5 +1,7 @@
 # OpenSoundLink
 
+<img src="OpenSoundLink/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" height="128" alt="">
+
 [![Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml/badge.svg)](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml)
 
 A free, open-source companion for wireless headphones on macOS 13 or later. No account and no cloud: it talks to your headphones over Bluetooth, and to GitHub only to check for updates.
@@ -77,6 +79,7 @@ OpenSoundLink/
 Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template, filled in by the Release workflow
+packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
 ```
 
 ## How the connection works
