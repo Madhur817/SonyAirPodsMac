@@ -142,15 +142,9 @@ struct SonyDeviceStatus: Equatable {
     var lastError: String?
 }
 
-/// The RFCOMM control channel, as seen by the session.
-protocol SonyTransport: AnyObject {
-    var isOpen: Bool { get }
-    /// Writes one encoded frame. Returns false if the write failed.
-    func write(_ bytes: [UInt8]) -> Bool
-    /// Starts opening the channel. Report the outcome with
-    /// `transportDidOpen()` / `transportDidFailToOpen(_:)`.
-    func openChannel()
-}
+/// The RFCOMM control channel, as seen by the session: the brand-neutral
+/// `HeadsetTransport` (isOpen, write, openChannel).
+typealias SonyTransport = HeadsetTransport
 
 /// Something the user asked for, resolved to bytes at send time because the
 /// payload depends on what the handshake learns.

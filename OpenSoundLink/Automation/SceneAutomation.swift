@@ -8,7 +8,7 @@
 //  `savedScenes`), the schedule arithmetic, and the engine that decides
 //  which scene a trigger applies.
 //
-//  Foundation-only: built with the protocol core in the SonyMDRCore SwiftPM
+//  Foundation-only: built with the protocol core in the HeadsetCore SwiftPM
 //  target and unit-tested there. AutomationController.swift feeds it events
 //  (headset ready, frontmost app, clock, status) and sends what it returns
 //  through SonyBluetoothManager.applyScene(_:).

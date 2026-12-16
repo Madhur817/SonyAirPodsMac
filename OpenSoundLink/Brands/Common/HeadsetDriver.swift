@@ -200,8 +200,8 @@ enum HeadsetTransportKind: Equatable {
     case gatt(service: String, write: String, notify: String)
 }
 
-/// A byte channel to the headset, as a driver sees it. Same shape as
-/// `SonyTransport`, so phase 2 can merge them.
+/// A byte channel to the headset, as a driver sees it. The Sony code calls
+/// it `SonyTransport` (a typealias).
 protocol HeadsetTransport: AnyObject {
     var isOpen: Bool { get }
     /// Writes one encoded frame. Returns false if the write failed.
@@ -217,24 +217,20 @@ protocol HeadsetCancellable {
     func cancel()
 }
 
-/// Timers, injectable so tests run without waiting. Same shape as
-/// `MDRScheduler`; phase 2 makes one of them a typealias of the other.
+/// Timers, injectable so tests run without waiting. The Sony code calls it
+/// `MDRScheduler` (a typealias).
 protocol HeadsetScheduler {
     func schedule(after delay: TimeInterval, _ block: @escaping () -> Void) -> HeadsetCancellable
 }
 
-private final class HeadsetWorkItem: HeadsetCancellable {
-    let item: DispatchWorkItem
-    init(_ item: DispatchWorkItem) { self.item = item }
-    func cancel() { item.cancel() }
-}
+extension DispatchWorkItem: HeadsetCancellable {}
 
 /// Runs timers on the main queue, where Bluetooth callbacks are delivered.
 struct HeadsetMainQueueScheduler: HeadsetScheduler {
     func schedule(after delay: TimeInterval, _ block: @escaping () -> Void) -> HeadsetCancellable {
         let item = DispatchWorkItem(block: block)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        return HeadsetWorkItem(item)
+        return item
     }
 }
 

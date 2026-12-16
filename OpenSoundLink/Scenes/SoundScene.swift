@@ -7,7 +7,7 @@
 //  sends to a given headset, and how the list is stored (a JSON array in
 //  UserDefaults).
 //
-//  Foundation-only: built with the protocol core in the SonyMDRCore SwiftPM
+//  Foundation-only: built with the protocol core in the HeadsetCore SwiftPM
 //  target and unit-tested there. SceneStore.swift publishes the list to the
 //  UI; SonyDeviceSession.apply(_:) sends a scene to the headset.
 //

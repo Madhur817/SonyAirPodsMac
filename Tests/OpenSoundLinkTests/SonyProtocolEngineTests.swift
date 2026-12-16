@@ -3,12 +3,12 @@
 //  OpenSoundLinkTests
 //
 //  Runs both in Xcode (as the app's unit-test target) and with `swift test`
-//  (against the SonyMDRCore package defined in Package.swift).
+//  (against the HeadsetCore package defined in Package.swift).
 //
 
 import XCTest
-#if canImport(SonyMDRCore)
-@testable import SonyMDRCore
+#if canImport(HeadsetCore)
+@testable import HeadsetCore
 #else
 @testable import OpenSoundLink
 #endif

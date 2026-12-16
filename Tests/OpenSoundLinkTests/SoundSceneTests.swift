@@ -8,8 +8,8 @@
 //
 
 import XCTest
-#if canImport(SonyMDRCore)
-@testable import SonyMDRCore
+#if canImport(HeadsetCore)
+@testable import HeadsetCore
 #else
 @testable import OpenSoundLink
 #endif

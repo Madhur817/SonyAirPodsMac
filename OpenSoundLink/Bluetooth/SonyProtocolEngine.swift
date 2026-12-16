@@ -190,24 +190,12 @@ struct MDRStreamParser {
 
 // MARK: - Scheduling (injectable for tests)
 
-protocol MDRCancellable {
-    func cancel()
-}
-
-protocol MDRScheduler {
-    func schedule(after delay: TimeInterval, _ block: @escaping () -> Void) -> MDRCancellable
-}
-
-extension DispatchWorkItem: MDRCancellable {}
-
+// The timers are the brand-neutral ones (Brands/Common/HeadsetDriver.swift);
+// these names stay for the Sony code and its tests.
+typealias MDRCancellable = HeadsetCancellable
+typealias MDRScheduler = HeadsetScheduler
 /// Runs timers on the main queue, where IOBluetooth delivers its callbacks.
-struct MainQueueScheduler: MDRScheduler {
-    func schedule(after delay: TimeInterval, _ block: @escaping () -> Void) -> MDRCancellable {
-        let item = DispatchWorkItem(block: block)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        return item
-    }
-}
+typealias MainQueueScheduler = HeadsetMainQueueScheduler
 
 // MARK: - ACK state machine
 
