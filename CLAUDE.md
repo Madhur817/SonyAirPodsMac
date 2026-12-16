@@ -17,7 +17,7 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLi
 - The Xcode project is generated from `project.yml` (XcodeGen). Never commit the `.xcodeproj`.
 - `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`.
 - Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon.
-- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`, plus the scene logic `Scenes/SoundScene.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. `SonyMDRCore`'s path is the whole `OpenSoundLink/` folder: add new top-level items there to its `exclude` list, or SwiftPM warns about unhandled files. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
+- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`, plus the scene logic `Scenes/SoundScene.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`, `InstallLocation.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. `SonyMDRCore`'s path is the whole `OpenSoundLink/` folder: add new top-level items there to its `exclude` list, or SwiftPM warns about unhandled files. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
 
 ## 3. Architecture
 ```text
@@ -32,7 +32,8 @@ OpenSoundLink/
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, ScenesPage, SettingsPages)
 ├── Updates/      UpdateController.swift (@MainActor: check, download, verify, install, relaunch),
-│                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift
+│                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift,
+│                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its Foundation-only decisions)
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
 Tests/OpenSoundLinkTests/   protocol, session and scene tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 Tests/UpdateCoreTests/      updater logic tests
@@ -107,7 +108,8 @@ Modelled on Open Sound Connect, which works reliably on macOS:
 - Run `swift test` after any protocol change.
 
 ## 6. Releases & updates
-- `.github/workflows/release.yml` runs on a pushed `v*` tag or "Run workflow" (`version`, `dry_run`). It builds with `MARKETING_VERSION` = the version and publishes `<APP_NAME>-<version>.zip` plus `.sha256` (names from `ReleaseAssetNaming`). A version with a suffix (`1.3.0-beta.1`) is a pre-release, which the updater skips. With a `HOMEBREW_TAP_TOKEN` secret it also writes `Casks/<app name, lowercased>.rb` to `<owner>/homebrew-tap`.
+- `.github/workflows/release.yml` runs on a pushed `v*` tag or "Run workflow" (`version`, `dry_run`). It builds with `MARKETING_VERSION` = the version and publishes `<APP_NAME>-<version>.dmg` (the app plus an `/Applications` shortcut, made with `hdiutil`, UDZO, no Finder layout) and `<APP_NAME>-<version>.zip`, each with a `.sha256` (names from `ReleaseAssetNaming`). The dmg is what people and the Homebrew cask download; the zip is the updater's asset. Keep publishing the zip: every installed copy since 1.0.0 looks for it. The release notes are GitHub's generated notes plus an `## Install` section, which the updater's summary skips. A version with a suffix (`1.3.0-beta.1`) is a pre-release, which the updater skips. With a `HOMEBREW_TAP_TOKEN` secret it also writes `Casks/<app name, lowercased>.rb` to `<owner>/homebrew-tap`.
 - The updater reads the repository from the `UpdateGitHubRepository` Info.plist key. It installs only a zip that matches the release's SHA-256, has the same bundle ID, a newer version and an intact code signature; asset URLs must be HTTPS. Keep the bundle ID fixed from the first release on.
+- Opened from outside `/Applications` (Downloads, the disk image, a translocated copy), the app offers once to move itself there (`ApplicationMover`, LetsMove-style; decisions in the Foundation-only `InstallLocation.swift`, tested in `UpdateCoreTests`). It runs first in `applicationDidFinishLaunching`, before other copies are asked to quit; it replaces an existing copy only if it has the same bundle ID and isn't newer, offers to open a newer one instead, strips quarantine from the moved copy, trashes the original (or ejects the disk image) and relaunches. "Don't ask again" is stored under `moveToApplicationsSuppressed`. No .pkg: unsigned, it would add an admin password prompt to the same Gatekeeper warning.
 - Builds are ad-hoc signed (no Developer ID yet): macOS may ask for Bluetooth access again after an update.
 - Never push a tag or publish a release without the user's go-ahead.

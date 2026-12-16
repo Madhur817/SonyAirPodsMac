@@ -1,8 +1,12 @@
 name: Release
 
 # Builds a release from a pushed v* tag, or from a version typed into
-# "Run workflow", and publishes <APP_NAME>-<version>.zip plus its .sha256 as a
-# GitHub release: the in-app updater and the Homebrew cask download these.
+# "Run workflow", and publishes it as a GitHub release with two downloads,
+# each with a .sha256:
+#   <APP_NAME>-<version>.dmg  the app plus an Applications shortcut to drag it
+#                             onto; what people and the Homebrew cask download
+#   <APP_NAME>-<version>.zip  the same app for the in-app updater (copies since
+#                             1.0.0 look for this name, so keep publishing it)
 # With a HOMEBREW_TAP_TOKEN secret it also updates the cask in
 # <owner>/homebrew-tap (Casks/<app name, lowercased>.rb).
 
@@ -56,13 +60,16 @@ jobs:
             echo "::error::'$VERSION' isn't a version like 1.2.0 or 1.3.0-beta.1"
             exit 1
           fi
+          # Names as in ReleaseAssetNaming (OpenSoundLink/Updates/UpdateVersion.swift).
           ZIP="$APP_NAME-$VERSION.zip"
+          DMG="$APP_NAME-$VERSION.dmg"
           {
             echo "version=$VERSION"
             echo "tag=v$VERSION"
             echo "zip=$ZIP"
+            echo "dmg=$DMG"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing $APP_NAME $VERSION as $ZIP"
+          echo "Releasing $APP_NAME $VERSION as $DMG and $ZIP"
 
       - name: Show toolchain
         run: |
@@ -101,6 +108,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ZIP: ${{ steps.version.outputs.zip }}
+          DMG: ${{ steps.version.outputs.dmg }}
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release/$APP_NAME.app"
@@ -125,11 +133,45 @@ jobs:
           echo "Built $BUNDLE_ID $BUILT_VERSION ($(plist CFBundleVersion))"
 
           mkdir -p dist
+          # The updater's download.
           ditto -c -k --keepParent "$APP" "dist/$ZIP"
-          (cd dist && shasum -a 256 "$ZIP" > "$ZIP.sha256")
-          cat "dist/$ZIP.sha256"
+
+          # The disk image: the app next to a shortcut to /Applications. No
+          # window layout or background: Finder scripting is unreliable on CI.
+          STAGING=$(mktemp -d)
+          ditto "$APP" "$STAGING/$APP_NAME.app"
+          ln -s /Applications "$STAGING/Applications"
+          # hdiutil now and then fails with "Resource busy" on CI runners.
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -fs HFS+ \
+                 -format UDZO -imagekey zlib-level=9 -ov "dist/$DMG"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::hdiutil couldn't create the disk image"
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          hdiutil verify "dist/$DMG"
+
+          # Open the image the way a user would and check what's inside.
+          MOUNT=$(mktemp -d)
+          hdiutil attach "dist/$DMG" -readonly -nobrowse -noautoopen -mountpoint "$MOUNT" >/dev/null
+          trap 'hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true' EXIT
+          ls -la "$MOUNT"
+          [ "$(readlink "$MOUNT/Applications")" = "/Applications" ] || { echo "::error::The disk image has no Applications shortcut"; exit 1; }
+          codesign --verify --deep --verbose=2 "$MOUNT/$APP_NAME.app"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MOUNT/$APP_NAME.app/Contents/Info.plist")" = "$VERSION" ] \
+            || { echo "::error::The app in the disk image isn't version $VERSION"; exit 1; }
+          hdiutil detach "$MOUNT" >/dev/null
+          trap - EXIT
+
+          (cd dist && shasum -a 256 "$ZIP" > "$ZIP.sha256" && shasum -a 256 "$DMG" > "$DMG.sha256")
+          cat "dist/$ZIP.sha256" "dist/$DMG.sha256"
+          ls -l dist
           {
-            echo "sha256=$(cut -d ' ' -f 1 "dist/$ZIP.sha256")"
+            echo "dmg_sha256=$(cut -d ' ' -f 1 "dist/$DMG.sha256")"
             echo "bundle_id=$BUNDLE_ID"
           } >> "$GITHUB_OUTPUT"
 
@@ -137,7 +179,7 @@ jobs:
         id: cask
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          SHA256: ${{ steps.package.outputs.sha256 }}
+          SHA256: ${{ steps.package.outputs.dmg_sha256 }}
           BUNDLE_ID: ${{ steps.package.outputs.bundle_id }}
         run: |
           set -euo pipefail
@@ -190,19 +232,35 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
           ZIP: ${{ steps.version.outputs.zip }}
+          DMG: ${{ steps.version.outputs.dmg }}
         run: |
           set -euo pipefail
+          FILES=("dist/$DMG" "dist/$DMG.sha256" "dist/$ZIP" "dist/$ZIP.sha256")
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; replacing its files"
-            gh release upload "$TAG" "dist/$ZIP" "dist/$ZIP.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
             # 1.3.0-beta.1 and the like are pre-releases, which the updater skips.
             PRERELEASE=""
             case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
-            gh release create "$TAG" "dist/$ZIP" "dist/$ZIP.sha256" \
+            # GitHub's generated list of changes, then how to install. The
+            # updater shows the start of the notes and skips the Install section.
+            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > notes.md
+            cat >> notes.md <<NOTES
+
+          ## Install
+
+          **Download \`$DMG\`**, open it and drag $APP_NAME onto Applications. Opened from anywhere else, $APP_NAME offers to move itself there.
+
+          The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**.
+
+          \`$ZIP\` holds the same app for the in-app updater (and anyone who prefers a zip). Each file has a \`.sha256\` next to it.
+          NOTES
+            gh release create "$TAG" "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$APP_NAME $VERSION" \
-              --generate-notes \
+              --notes-file notes.md \
               --target "$GITHUB_SHA" \
               ${PRERELEASE:+"$PRERELEASE"}
           fi

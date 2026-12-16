@@ -1,6 +1,7 @@
 # Homebrew cask template. For each release, .github/workflows/release.yml
 # fills in the double-underscore placeholders (app name and cask token from
-# its APP_NAME, bundle identifier from the built app), drops this comment and,
+# its APP_NAME, bundle identifier from the built app, SHA-256 of the release's
+# disk image), drops this comment and,
 # when the repository has a HOMEBREW_TAP_TOKEN secret, commits the result to
 # Casks/<token>.rb in the owner's homebrew-tap repository. Each release run
 # also keeps the filled-in cask in its build artifact.
@@ -8,7 +9,7 @@ cask "__CASK_TOKEN__" do
   version "__VERSION__"
   sha256 "__SHA256__"
 
-  url "https://github.com/__REPOSITORY__/releases/download/v#{version}/__APP_NAME__-#{version}.zip"
+  url "https://github.com/__REPOSITORY__/releases/download/v#{version}/__APP_NAME__-#{version}.dmg"
   name "__APP_NAME__"
   desc "Menu bar companion for wireless headphones"
   homepage "https://github.com/__REPOSITORY__"

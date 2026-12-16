@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popover = NSPopover()
     private var popoverEventMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
+    /// Set when this copy moved itself to Applications and is quitting before it started anything.
+    private var quittingAfterMove = false
 
     // MARK: NSApplicationDelegate
 
@@ -39,6 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar app: no Dock icon unless the main window is open.
         NSApp.setActivationPolicy(.accessory)
+        // Opened from Downloads or the disk image: offer to move to
+        // Applications first. If the user agrees, this copy quits and the
+        // moved one launches (and asks any other running copy to quit).
+        if ApplicationMover.offerMoveIfNeeded() {
+            quittingAfterMove = true
+            NSApp.terminate(nil)
+            return
+        }
         UserDefaults.standard.register(defaults: [AppSettings.hideMenuBarIconWhenDisconnected: true])
 
         setUpStatusItem()
@@ -139,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if quittingAfterMove { return }
         hotkey?.unregister()
         audioMonitor.stop()
         bluetooth.stop()

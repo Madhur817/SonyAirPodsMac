@@ -141,6 +141,12 @@ enum ReleaseAssetNaming {
         "\(appName)-\(version).zip"
     }
 
+    /// `<appName>-<version>.dmg`, e.g. `OpenSoundLink-1.2.0.dmg`: the disk
+    /// image people download by hand. The updater keeps using the zip.
+    static func diskImageName(appName: String, version: String) -> String {
+        "\(appName)-\(version).dmg"
+    }
+
     /// `<archive>.sha256`, holding `shasum -a 256 <archive>` output.
     static func checksumName(archiveName: String) -> String {
         "\(archiveName).sha256"
@@ -636,11 +642,15 @@ enum UpdateSchedule {
 
 enum ReleaseNotes {
 
+    /// Sections left out of the summary: GitHub's credits, and the install
+    /// steps the release workflow adds (the user has the app already).
+    private static let skippedSections: Set<String> = ["new contributors", "install"]
+
     /// GitHub release notes reduced to short plain text for a settings view.
     ///
     /// Headings, emphasis, code spans and links keep only their text, list
-    /// items start with "•", and HTML comments, the "New Contributors"
-    /// section, the "by @user in <pull request>" credits and the
+    /// items start with "•", and HTML comments, the "New Contributors" and
+    /// "Install" sections, the "by @user in <pull request>" credits and the
     /// "Full Changelog" line of generated notes are dropped. Text longer than
     /// `maxLength` is cut at a line or word break and ends in "…".
     static func plainSummary(_ markdown: String, maxLength: Int = 400) -> String {
@@ -655,7 +665,7 @@ enum ReleaseNotes {
             var line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#") {
                 line = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
-                skippingSection = line.lowercased() == "new contributors"
+                skippingSection = Self.skippedSections.contains(line.lowercased())
                 if skippingSection { continue }
             } else if skippingSection {
                 continue
