@@ -370,7 +370,7 @@ final class SonyBluetoothManager: NSObject {
         guard let uuid = UUID(uuidString: string) else { return nil }
         var raw = uuid.uuid
         return withUnsafeBytes(of: &raw) { buffer in
-            IOBluetoothSDPUUID(bytes: buffer.baseAddress, length: UInt32(buffer.count))
+            IOBluetoothSDPUUID(bytes: buffer.baseAddress, length: buffer.count)
         }
     }
 
