@@ -37,7 +37,7 @@ OpenSoundLink/
 ├── Brands/       Foundation-only drivers: Common/ (HeadsetDriver.swift: snapshot, extras, driver/transport protocols,
 │                 HeadsetBrandDetector), Sony/ (SonyDeviceSession.swift: all MDR protocol logic, +HeadsetDriver,
 │                 SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift), OPPO/, Nothing/,
-│                 Soundcore/
+│                 Soundcore/, Bose/, Samsung/
 ├── Models/       HeadsetState.swift (ObservableObject; main thread only; Sony fields plus the brand-neutral snapshot)
 ├── Scenes/       SoundScene.swift (model, what a scene saves and sends, JSON storage; Foundation-only),
 │                 SceneStore.swift (ObservableObject; main thread only)
@@ -49,7 +49,7 @@ OpenSoundLink/
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its Foundation-only decisions)
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, snapshot, scene and automation tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
-Tests/HeadsetCoreTests/     OPPO, Nothing and Soundcore cores, brand detection, scenes on other brands
+Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose and Samsung drivers, brand detection, scenes on other brands
 Tests/UpdateCoreTests/      updater logic tests
 packaging/dmg/              make_dmg.sh (builds and checks the disk image with dmgbuild), dmg_settings.py (window layout),
                             check_dmg_layout.py, make_background.py (draws background.png and @2x)

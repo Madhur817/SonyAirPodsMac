@@ -533,7 +533,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
 3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
 
-Plain SPP is never evidence on its own. Phase 1 covers Sony, the OPPO family, Nothing / CMF and Soundcore; each new driver adds its rule and a test.
+Plain SPP is never evidence on its own (Bose runs BMAP on SPP, but is recognised by its vendor UUID or its name). The detector covers Sony, the OPPO family, Nothing / CMF, Soundcore, Bose and Samsung; each new driver adds its rule and a test.
 
 ### File layout
 
@@ -546,12 +546,15 @@ OpenSoundLink/Brands/
 │             NothingModels.swift (per-model modes and presets), NothingDeviceSession.swift (the driver)
 ├── Soundcore/ SoundcoreProtocol.swift (UUIDs, framing, parser), SoundcoreCommands.swift (payloads, decoders),
 │             SoundcoreModels.swift (per-model state layouts), SoundcoreDeviceSession.swift (the driver)
-└── Sony/     (phase 2: today's Bluetooth/Sony*.swift, minus the IOBluetooth adapter)
-Tests/HeadsetCoreTests/   OPPO, Nothing and Soundcore payload, model and session tests, FakeOPPOBuds, FakeNothingBuds,
-                          FakeSoundcoreBuds
+├── Bose/     BoseProtocol.swift, BoseCommands.swift, BoseModels.swift, BoseDeviceSession.swift
+├── Samsung/  SamsungProtocol.swift, SamsungCommands.swift, SamsungModels.swift, SamsungDeviceSession.swift
+└── Sony/     SonyDeviceSession.swift (+HeadsetDriver), SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift,
+              SonyCommandDefinitions.swift
+Tests/HeadsetCoreTests/   OPPO, Nothing, Soundcore, Bose and Samsung payload, model and session tests, FakeOPPOBuds,
+                          FakeNothingBuds, FakeSoundcoreBuds, FakeBoseHeadset, FakeGalaxyBuds
 ```
 
-`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO` and `Nothing` prefixes.
+`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO`, `Nothing`, `Soundcore`, `Bose` and `Samsung` prefixes.
 
 ---
 
