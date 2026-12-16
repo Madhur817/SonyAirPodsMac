@@ -37,13 +37,13 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 If you open the app from the disk image or Downloads instead, it offers to move itself to Applications (and relaunch from there), since only from there can it update itself. Tick **Don't ask again** to keep it where it is.
 
-Each release also has `OpenSoundLink-<version>.zip`: the same app, which the in-app updater downloads (copies from 1.0.0 on look for it). Unzip it and move the app to Applications if you prefer that. Every download has a `.sha256` next to it.
+Each release also has `OpenSoundLink-<version>.zip`: the same app. Copies from 1.0.0 to 1.2.x update only from it, and newer copies fall back to it, so it keeps being published until a later release retires it. Unzip it and move the app to Applications if you prefer that. Every download has a `.sha256` next to it.
 
 There's no Homebrew cask yet. For the newest unreleased build, open the latest successful run of [Build macOS app](https://github.com/MadhurKalia/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub): it holds the app as a zip and as the same disk image a release publishes. Or build it yourself (below).
 
 ## Updates
 
-About once a day the app asks GitHub for the latest release: an anonymous request to `api.github.com` whose User-Agent is just the app's name and version. Apart from downloading an update, that's its only network traffic. When a newer version is out, **Settings → Updates** (and the menu bar popover) offer it: the app downloads the zip, checks it against the release's SHA-256, makes sure it's the same app (bundle identifier), newer and intact (code signature), replaces itself and relaunches. Turn off **Check for updates automatically** to stop the daily check; **Check Now** still works. If the app can't replace itself (it was opened from Downloads, or its folder isn't writable), it selects the new version in Finder for you to move into place. Because releases are ad-hoc signed, macOS may ask for Bluetooth access again after an update.
+About once a day the app asks GitHub for the latest release: an anonymous request to `api.github.com` whose User-Agent is just the app's name and version. Apart from downloading an update, that's its only network traffic. When a newer version is out, **Settings → Updates** (and the menu bar popover) offer it: the app downloads the disk image, checks it against the release's SHA-256, mounts it read-only out of sight, copies the app out and detaches it, makes sure it's the same app (bundle identifier), newer and intact (code signature), replaces itself and relaunches. If anything about the disk image fails, it does the same with the release's zip instead (since 1.3.0; older copies use only the zip). A release with neither offers **Download…**, which opens its page in your browser. Turn off **Check for updates automatically** to stop the daily check; **Check Now** still works. If the app can't replace itself (it was opened from Downloads, or its folder isn't writable), it selects the new version in Finder for you to move into place. Because releases are ad-hoc signed, macOS may ask for Bluetooth access again after an update.
 
 ## Build from source
 
@@ -63,11 +63,11 @@ The protocol cores have no Bluetooth dependency and build as a standalone Swift 
 swift test                 # macOS or Linux, no Xcode needed
 ```
 
-The updater's logic (version ordering, release JSON, asset and checksum selection, scheduling) is tested the same way, in `Tests/UpdateCoreTests`. In Xcode, all of these run as the `OpenSoundLinkTests` target (⌘U).
+The updater's logic (version ordering, release JSON, asset and checksum selection, disk image before zip, scheduling) is tested the same way, in `Tests/UpdateCoreTests`. Its disk image code (`UpdatePackage.swift`: mount, copy, check the signature, detach) runs against a real image when `OSL_TEST_DMG` names one, as CI does with the image each build makes: `OSL_TEST_DMG=OpenSoundLink.dmg OSL_TEST_BUNDLE_ID=<bundle id> OSL_TEST_VERSION=<version> swift test --filter DiskImageInstallTests`; otherwise it's skipped. In Xcode, all of these run as the `OpenSoundLinkTests` target (⌘U).
 
 ## Releasing
 
-First add `packaging/release-notes/<version>.md` saying what's new: the in-app updater shows its first 400 characters. Then push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the **Release** workflow with a version (tick **dry_run** to only build and package). It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.dmg` (what people download; its window, background and checks come from `packaging/dmg/make_dmg.sh`, which every build also runs) and `OpenSoundLink-<version>.zip` (what the in-app updater downloads), each with a `.sha256`, with those notes, GitHub's generated list of changes and install steps. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without it, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
+First add `packaging/release-notes/<version>.md` saying what's new: the in-app updater shows its first 400 characters. Then push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the **Release** workflow with a version (tick **dry_run** to only build and package). It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.dmg` (what people and, since 1.3.0, the in-app updater download; its window, background and checks come from `packaging/dmg/make_dmg.sh`, which every build also runs, then installs from with the updater's code) and `OpenSoundLink-<version>.zip` (what copies before 1.3.0 update from, and the updater's fallback; keep publishing it until a release retires it), each with a `.sha256`, with those notes, GitHub's generated list of changes and install steps. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without it, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
 
 ## Layout
 
@@ -89,13 +89,14 @@ OpenSoundLink/
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 HeadsetControls.swift (controls for other brands), VisualEffectBlur.swift, MainWindow/
 ├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
-│                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only),
+│                 UpdateVersion.swift (versions, release JSON, checksums, dmg-then-zip; Foundation-only),
+│                 UpdatePackage.swift (mount the dmg or unzip, copy, check the signature; Foundation + Security),
 │                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its decisions)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
 Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose and Samsung drivers, brand detection, scenes on other brands
-Tests/UpdateCoreTests/      updater logic tests
+Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs on a real dmg (OSL_TEST_DMG)
 packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbuild); make_background.py draws its window's background
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
