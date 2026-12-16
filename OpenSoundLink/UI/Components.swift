@@ -15,22 +15,62 @@ import SwiftUI
 struct SoundModePills: View {
     let modes: [SoundMode]
     let selection: SoundMode
+    /// Automatic ambient sound on noise-adaptive headsets. nil = the headset
+    /// doesn't have it, so there is no Adaptive pill.
+    var adaptiveAmbient: Bool? = nil
     let onSelect: (SoundMode) -> Void
+    /// The Ambient (false) and Adaptive (true) pills, when there is an Adaptive pill.
+    var onSelectAmbient: ((Bool) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(modes) { mode in
-                SoundModePill(mode: mode, isSelected: selection == mode) { onSelect(mode) }
+                SoundModePill(mode: mode, isSelected: isSelected(mode)) { select(mode) }
+                if mode == .ambientSound, adaptiveAmbient != nil {
+                    SoundModePill(symbolName: "ear.and.waveform", title: "Adaptive",
+                                  accessibilityName: "Adaptive Ambient Sound",
+                                  isSelected: selection == .ambientSound && adaptiveAmbient == true) {
+                        onSelectAmbient?(true)
+                    }
+                }
             }
+        }
+    }
+
+    private func isSelected(_ mode: SoundMode) -> Bool {
+        selection == mode && !(mode == .ambientSound && adaptiveAmbient == true)
+    }
+
+    private func select(_ mode: SoundMode) {
+        if mode == .ambientSound, adaptiveAmbient != nil, let onSelectAmbient = onSelectAmbient {
+            onSelectAmbient(false)
+        } else {
+            onSelect(mode)
         }
     }
 }
 
 /// A round, Control Center–style toggle with its name under it.
 struct SoundModePill: View {
-    let mode: SoundMode
+    let symbolName: String
+    let title: String
+    let accessibilityName: String
     let isSelected: Bool
     let action: () -> Void
+
+    init(symbolName: String, title: String, accessibilityName: String,
+         isSelected: Bool, action: @escaping () -> Void) {
+        self.symbolName = symbolName
+        self.title = title
+        self.accessibilityName = accessibilityName
+        self.isSelected = isSelected
+        self.action = action
+    }
+
+    init(mode: SoundMode, isSelected: Bool, action: @escaping () -> Void) {
+        self.init(symbolName: mode.symbolName, title: mode.shortName, accessibilityName: mode.displayName,
+                  isSelected: isSelected, action: action)
+    }
 
     var body: some View {
         Button(action: action) {
@@ -38,12 +78,12 @@ struct SoundModePill: View {
                 ZStack {
                     Circle()
                         .fill(isSelected ? Color.accentColor : Color.primary.opacity(0.1))
-                    Image(systemName: mode.symbolName)
+                    Image(systemName: symbolName)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(isSelected ? Color.white : Color.primary)
                 }
                 .frame(width: 40, height: 40)
-                Text(mode.shortName)
+                Text(title)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                     .lineLimit(1)
@@ -57,7 +97,7 @@ struct SoundModePill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(mode.displayName)
+        .accessibilityLabel(accessibilityName)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

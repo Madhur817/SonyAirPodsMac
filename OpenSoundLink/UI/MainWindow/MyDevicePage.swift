@@ -23,6 +23,9 @@ struct MyDevicePage: View {
             }
             if state.isDeviceConnected {
                 if state.soundControl != .none { soundModeSection }
+                if state.status.playbackState != nil || state.status.volume != nil {
+                    NowPlayingSection(state: state, manager: manager)
+                }
                 if hasSoundSettings { soundSection }
                 if state.supportsSpeakToChat != false { speakToChatSection }
                 if let devices = state.pairedDevices?.filter(\.isConnected), !devices.isEmpty {
@@ -36,6 +39,9 @@ struct MyDevicePage: View {
             } else {
                 NotConnectedSection()
             }
+        }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            if state.hasLiveReadings { manager.refreshLiveReadings() }
         }
     }
 
@@ -58,11 +64,19 @@ struct MyDevicePage: View {
 
     private var soundModeSection: some View {
         Section("Sound Mode") {
-            SoundModePills(modes: state.soundControl.supportedModes, selection: state.soundMode) { mode in
-                manager.setSoundMode(mode)
-            }
+            SoundModePills(modes: state.soundControl.supportedModes, selection: state.soundMode,
+                           adaptiveAmbient: state.adaptiveAmbient,
+                           onSelect: { manager.setSoundMode($0) },
+                           onSelectAmbient: { manager.selectAmbientSound(adaptive: $0) })
             .padding(.vertical, 2)
             if state.soundMode == .ambientSound {
+                if state.adaptiveAmbient == true, let sensitivity = state.status.adaptiveSensitivity {
+                    Picker(selection: Binding(get: { sensitivity }, set: { manager.setAdaptiveSensitivity($0) })) {
+                        ForEach(AdaptiveSensitivity.allCases) { Text($0.title).tag($0) }
+                    } label: {
+                        RowLabel("Adaptive Sensitivity", detail: "How quickly ambient sound follows your surroundings")
+                    }
+                }
                 AmbientLevelRow(state: state, manager: manager)
                 Toggle(isOn: Binding(get: { state.focusOnVoice }, set: { manager.setFocusOnVoice($0) })) {
                     RowLabel("Focus on Voice", detail: "Lets voices through more clearly than other sounds")
@@ -140,7 +154,7 @@ private struct DeviceHeader: View {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 7, height: 7)
-                    Text(state.statusText)
+                    Text(headerStatus)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -175,6 +189,87 @@ private struct DeviceHeader: View {
     private var statusColor: Color {
         if !state.isDeviceConnected { return .secondary }
         return state.isHandshakeComplete && state.isRFCOMMChannelOpen ? .green : .orange
+    }
+
+    /// "Connected · In Both Ears" when the headset reports how it's worn.
+    private var headerStatus: String {
+        guard state.isDeviceConnected, let wearing = state.wearingStatusTitle else { return state.statusText }
+        return state.statusText + " · " + wearing
+    }
+}
+
+// MARK: - Now Playing
+
+/// Media keys and volume through the headset, for whatever device is playing.
+private struct NowPlayingSection: View {
+    @ObservedObject var state: SonyHeadphoneState
+    let manager: SonyBluetoothManager
+
+    @State private var draftVolume: Double = 0
+    @State private var isDragging = false
+
+    var body: some View {
+        Section("Now Playing") {
+            if let playback = state.status.playbackState {
+                HStack(spacing: 18) {
+                    Spacer()
+                    transportButton("backward.fill", label: "Previous Track") {
+                        manager.sendPlaybackControl(.previousTrack)
+                    }
+                    transportButton(playback == .playing ? "pause.fill" : "play.fill",
+                                    label: playback == .playing ? "Pause" : "Play", large: true) {
+                        manager.sendPlaybackControl(playback == .playing ? .pause : .play)
+                    }
+                    transportButton("forward.fill", label: "Next Track") {
+                        manager.sendPlaybackControl(.nextTrack)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+            }
+            if let volume = state.status.volume {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Slider(value: $draftVolume, in: range, step: 1, onEditingChanged: { editing in
+                            isDragging = editing
+                            if !editing { manager.setVolume(Int(draftVolume.rounded())) }
+                        })
+                        .accessibilityLabel("Headphone volume")
+                        Image(systemName: "speaker.wave.3.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: 300)
+                } label: {
+                    Text("Volume")
+                }
+                .onAppear { draftVolume = Double(volume) }
+                .onChange(of: volume) { value in
+                    if !isDragging { draftVolume = Double(value) }
+                }
+            }
+        }
+    }
+
+    private var range: ClosedRange<Double> {
+        Double(SonyCommand.playbackVolumeRange.lowerBound)...Double(SonyCommand.playbackVolumeRange.upperBound)
+    }
+
+    private func transportButton(_ symbol: String, label: String, large: Bool = false,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: large ? 20 : 15, weight: .semibold))
+                .frame(width: large ? 36 : 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
     }
 }
 

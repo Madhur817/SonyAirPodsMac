@@ -167,6 +167,18 @@ final class SonyBluetoothManager: NSObject {
     func setAmbientButtonCycle(_ cycle: AmbientButtonCycle) { session?.setAmbientButtonCycle(cycle) }
     func setTouchSensor(_ enabled: Bool) { session?.setTouchSensor(enabled) }
 
+    // Adaptive sound, NC Optimizer, listening mode, playback
+    func selectAmbientSound(adaptive: Bool) { session?.selectAmbientSound(adaptive: adaptive) }
+    func setAdaptiveSensitivity(_ sensitivity: AdaptiveSensitivity) { session?.setAdaptiveSensitivity(sensitivity) }
+    func startNCOptimizer() { session?.startNCOptimizer() }
+    func cancelNCOptimizer() { session?.cancelNCOptimizer() }
+    func setListeningMode(_ mode: ListeningMode) { session?.setListeningMode(mode) }
+    func setBackgroundMusicRoom(_ room: BGMRoomSize) { session?.setBackgroundMusicRoom(room) }
+    func setVolume(_ volume: Int) { session?.setVolume(volume) }
+    func sendPlaybackControl(_ control: PlaybackControl) { session?.sendPlaybackControl(control) }
+    /// Sound pressure, playback and volume, while a page showing them is open.
+    func refreshLiveReadings() { session?.refreshLiveReadings() }
+
     // Multipoint
     func switchPlaybackSource(to address: String) { session?.switchPlaybackSource(to: address) }
     func connectPairedDevice(_ address: String) { session?.connectPairedDevice(address) }

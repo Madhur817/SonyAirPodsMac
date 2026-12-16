@@ -1,0 +1,235 @@
+# Supporting more brands
+
+OpenSoundLink speaks only Sony's MDR protocol today. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
+
+**Status (phase 1):** research done; a brand-neutral headset model (`OpenSoundLink/Brands/Common/`) and a tested protocol core for OPPO, OnePlus and realme earbuds (`OpenSoundLink/Brands/OPPO/`) are in the tree. They compile into the app but nothing calls them yet, and `swift test` runs them as the `HeadsetCore` target. None of this has been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)).
+
+| Phase | What | State |
+|---|---|---|
+| 1 | Research, this design, the OPPO / OnePlus / realme core with tests | done |
+| 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO driver | next |
+| 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
+
+---
+
+## 1. Research: OPPO, OnePlus and realme
+
+OnePlus, OPPO and realme earbuds share one protocol. OnePlus and OPPO use it through HeyMelody, and realme through realme Link. DIZO (a realme sub-brand) uses it too.
+
+### Sources
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [QuickBuds](https://github.com/spizganed/QuickBuds) `docs/OPPO-PROTOCOL.md`, model list `app/src/main/assets/models.json` (checked 2026-12-15) | GPL-3.0 | The full wire format, tagged by evidence: frames captured on the author's OnePlus Buds 4, user report logs, firmware images, and the vendor apps' behaviour. About 140 models |
+| [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) `service/devices/oppo/` (GitHub mirror, snapshot of 2024-12-22; Codeberg was not reachable from the research machine) | AGPL-3.0 | An independent implementation of the framing, battery, firmware, touch controls and find-my-buds. It confirms the service UUID and the header. Its 2026.11 release adds ANC levels, which wasn't readable here |
+| nordbuds, OpoMelodyTray, OP-Buds-4-PC-Controls, encobuds (GitHub; MIT or Apache-2.0) | various | Small tools for one model each. They agree on the transport. Not used for bytes |
+
+No code was copied. The bytes are facts, re-implemented in our own Swift and checked against the captured frames that QuickBuds quotes. Each layout has a unit test.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM**, not BLE: one long-lived channel, and the buds push events at any time. On macOS this works with IOBluetooth, exactly like the Sony channel.
+- SDP service UUIDs, tried in this order:
+  1. `0000079A-D102-11E1-9B23-00025B00A5A5` (the one that carries the protocol on OnePlus Buds 4, Buds Pro 3 and Nord Buds 4 Pro, per their firmware).
+  2. `00001107-D102-11E1-9B23-00025B00A5A5`.
+  3. Plain SPP `00001101-…`, only when the buds list neither of the first two (many realme models).
+
+  A stale SDP cache can open SPP on OnePlus buds as a silent link, so the session reports a link that stays silent for 8 s (`onSilentLink`) and the adapter tries the next service.
+- Closing the case lid ends the channel. That's normal, not an error.
+- Brand detection works from the vendor UUIDs above, then the BLE manufacturer-data company IDs `0x079A` (OPPO) and `0x072F` (OnePlus), then the name. Plain SPP is never evidence, because too many devices list it.
+
+### Framing
+
+```
+AA <TotalLen> <Slice> 00 [<Fsn>] <Cmd u16 LE> <Seq> <PayLen u16 LE> <Payload>
+```
+
+- TotalLen is LEB128 (one byte below 128) and counts every byte after itself. There is no checksum and no byte escaping.
+- Slice: `00` whole message, `01` / `02` / `03` first / middle / last slice. Fsn is present only in a slice. Higher bits (`08`, `04`) flag an unsolicited message and don't change the layout.
+- A reply sets bit 15 of the command (`0x0106` → `0x8106`) and repeats our Seq. Pushes use Seq `FF`. The realme Buds T100/T110 answer with their own Seq, so the session matches replies on the command and keeps one request in flight.
+- Command classes: `01xx` query, `02xx` events and pushes (`0x0204`), `04xx` write (reply `84xx` with a status byte; `00` means accepted, not applied, so read the value back), `05xx` requests from the buds.
+
+### Commands the core uses
+
+| Function | Request | Reply / push |
+|---|---|---|
+| Command bitmap | `0100` | `8100 00 <bits LSB first>`: bit *n* enables a fixed command list; the core sends nothing the bitmap disables |
+| Model | `0103` | `8103 00 <id 3 bytes LE>`, e.g. `00 14 54 06` = `065414` (OnePlus Buds 4) |
+| Offered events | `0200` | `8200 00 <count> <codes>` |
+| Subscribe | `0205 <count> <codes>`, or `0201 <code>` each without bitmap bit 22 | Code `03` is required, or ANC changes made on the buds are silent |
+| Battery | `0106` | `8106 00 <count> (<part> <raw>)…`; push `0204 01 …`. Part 1 left, 2 right, 3 case; level `raw & 7F`, charging `raw & 80`; 0 = unknown |
+| Wearing | `0109` | `8109 [00] <count> (<part> <state>)…`; push `02`. State bit 1 = in ear |
+| Noise control get | `010C 01 01` | `810C 00 01 01 <mask LE>`; push `0204 03 01 01 <mask>` |
+| Noise control set | `0404 01 01 <mask LE>` (one bit, fewest bytes) | `8404 <status>`; `0E` = no bud in an ear |
+| EQ preset get / set | `010F` / `0406 <id>` | `810F 00 <id>`; the buds send `0504 <id>` on a change |
+| Firmware | `0105` | `8105 00 <count> "1,2,138,2,2,138,…"` → `138.138.105` |
+| Buds' requests | `0500` time, `050C`, `051C`, `051D`, push `F2` | Answered as documented. Without the time answer, the Nord Buds 3 Pro reset the link 3–5 s after connecting |
+
+Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
+
+### Model differences (the hard part)
+
+The buds don't describe their noise-control modes, and **the bits differ per model**. The Buds 4's Off bytes turn ANC *on* on another family. On some models the SET bit and the reported bit differ as well (Buds 4: set Off with bit 0, but the buds report `0x0008`; Transparency is set with bit 2 and reported as `0x0100`). So noise control and EQ come from a model table (`OPPOModelCatalog`), keyed by exact Bluetooth name first, then product ID, as the vendor apps do. A model missing from the table still gets battery, wearing and firmware, but no noise or EQ controls: we never guess bits.
+
+The table holds 15 models. Their noise-control layouts:
+
+| Layout | Models | Evidence |
+|---|---|---|
+| Buds 4: Off 0 (reports 3), ANC 1, Transparency 2 (reports 8, 9), Deep 4, Medium 5, Light 6, Smart 7, Adaptive 11 | OnePlus Buds 4; Nord Buds 3 Pro without Adaptive | Captured and read back on Buds 4; firmware images |
+| Flat: Off 0, Transparency 1, Light 2, Deep 3 (+ Smart 4) | Buds Z2, Enco X (Buds Pro) | Vendor model list |
+| realme: same bits both ways: Off 01, Transparency 02, Light 04, Deep/ANC 08, Medium 10, Smart 20 | Buds Air7 Pro, Air 5 Pro, T310, T300, T200 | Air7 Pro owner confirmed; others vendor list |
+
+Phase 2 can import QuickBuds' full model list, which is GPL-3.0 and so licence-compatible, with attribution. It was built from the vendor apps' configuration, which is why this phase carries only the handful of models with the clearest evidence.
+
+### Not in phase 1
+
+Gestures (`0108` / `0401`), game mode and other switches (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
+
+---
+
+## 2. Research: the other brands
+
+Survey of open-source work, checked by cloning each project and reading its licence file. Gadgetbridge findings come from the 2024-12 GitHub mirror.
+
+| Brand | Best open source (licence) | Transport | Framing | Documented features | macOS |
+|---|---|---|---|---|---|
+| **Samsung Galaxy Buds** | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
+| **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (~25 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 seq payload [crc16]`; CRC-16/MODBUS when control bit `0x20` is set | Battery, ANC / transparency, in-ear, EQ | IOBluetooth. Easy |
+| **Anker Soundcore** | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8` | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
+| **Huawei / Honor FreeBuds** | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
+| **Xiaomi / Redmi Buds** | Gadgetbridge (Redmi Buds 5 Pro); BudsLink; redmi-buds-linux, MibudsControllerforLinux (MIT) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [00] seq payload EF`; **a challenge-response authentication with a custom cipher comes first** | Battery, ANC modes and strength, EQ | IOBluetooth. Medium (re-implement the auth from GPL/MIT sources) |
+| **Bose** | [bosectl](https://github.com/aaronsb/bosectl) (MIT; already runs on macOS through IOBluetooth); based-connect (GPL-3.0, QC35 era); Gadgetbridge (QC35) | RFCOMM SPP / `00000000-DECA-FADE-DECA-DEAFDECACAFF`, channel 2 or 8 | BMAP `block func operator len payload`, no checksum | Battery, CNC 0–10 and modes, 3-band EQ, buttons, multipoint | IOBluetooth. Easy; proven on macOS |
+| **Sennheiser** | momentum4-control (MIT); BudsLink (MTW3/4, Momentum 4/5, Accentum) | RFCOMM `A2129FF3-081B-4C45-8AFE-469D9C4842EC` | Qualcomm GAIA v3 `FF 03 len16 vendor16 cmd16 payload` | ANC, transparency, adaptive, parametric EQ, bass boost | IOBluetooth. Medium (GAIA is shared with other Qualcomm brands) |
+| **JBL** | JblTray (MIT, Windows; Tune Flex 2 only) | **BLE GATT** service `65786365-6C70-6F69-6E74-2E636F6D0000` (`…0002` write, `…0001` notify) | `AA cmd len payload` | Battery, ANC / Ambient / TalkThru, ANC level, find | CoreBluetooth. Hard: one model verified, and macOS hides BLE addresses, so the BLE side is matched to the Classic device by name |
+| **Jabra** | JabraLibre (Android) is reported GPL-3.0, but no source could be reached | RFCOMM (reported) | Not found | — | Not feasible from public sources today |
+| **Marshall** | None found | — | — | — | Not feasible from public sources today |
+| **AirPods** | Handled by macOS | — | — | — | Out of scope |
+
+Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code can be reused with attribution. Gadgetbridge is AGPL-3.0: GPL-3.0 §13 allows combining with it, but a copied file stays AGPL. Our policy is to copy no code. We re-implement from the documented byte layouts, which are facts, and credit each source in the driver's header and in the README.
+
+### Brand order
+
+1. OPPO / OnePlus / realme: core done (phase 1).
+2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models.
+3. Samsung Galaxy Buds and Bose: RFCOMM, well documented; Bose is already proven on macOS.
+4. Huawei / Honor, Sennheiser (GAIA), Xiaomi / Redmi (authentication).
+5. JBL: needs the BLE transport.
+6. Jabra and Marshall: wait for public protocol work.
+
+---
+
+## 3. Design
+
+### Layers
+
+```text
+ UI (popover, window, HUD, hotkey, scenes)
+        │  reads HeadsetState (ObservableObject, main thread), calls its intents
+ HeadsetController            ← one per app; owns the active driver; Bluetooth-agnostic
+        │  HeadsetDriver protocol
+ ┌──────┴───────┬──────────────────┬─────────────┐
+ SonyDriver     OPPODeviceSession  SoundcoreDriver …   ← Foundation-only, tested with fakes
+        │  HeadsetTransport protocol (bytes in / out, open / close)
+ RFCOMMTransport (IOBluetooth)     GATTTransport (CoreBluetooth, later)
+        │
+ HeadsetDiscovery: connect notifications + SDP + names → HeadsetBrandDetector → driver
+```
+
+### Capability model (`Brands/Common/HeadsetDriver.swift`)
+
+`HeadsetSnapshot` is what the UI shows for any brand. **A nil feature is hidden**, the same rule the Sony UI follows today, so no brand shows a control it lacks.
+
+- `batteries: HeadsetBatteries`: `single` for over-ear headsets; `left`, `right`, `chargingCase` for earbuds; each a `HeadsetBattery` (level 0–100, charging).
+- `noiseControl: HeadsetNoiseControlState?`: the options this model offers, as `HeadsetNoiseSelection` (mode plus optional level), and the current one. Modes are `off`, `noiseCancelling`, `transparency` and `adaptive`; levels are `light`, `medium`, `deep` and `automatic`. Sony maps to it as Noise Cancelling → `.noiseCancelling`, Ambient Sound → `.transparency`, Off → `.off`. Sony's ambient level 1–20 and Focus on Voice become **extras** (below), not levels, since no other brand has them in that form.
+- `equalizer: HeadsetEqualizerState?`: presets as (brand id, name) plus the current id. An id not in the list shows as "Custom". Band editing becomes an optional `HeadsetEqualizerBands` capability in phase 2 (bands, range, values), which Sony and Soundcore have.
+- `wear`, `firmwareVersion`, `modelName`, `form` (glyph), connection flags, `lastError`.
+- `wear: HeadsetWearState?`: per bud in an ear. Phase 2 adds `onHead` for over-ear headsets, so Sony's `WearingStatus` (worn, left / right out, removed) maps to it. OPPO earbuds report it per bud. Samsung, Nothing, Huawei and Soundcore have the same.
+- **Playback** (phase 2): `playback: HeadsetPlaybackState?` (playing / paused / stopped), `volume: HeadsetLevel?` (value and range; Sony 0–30), and `playbackControls: Set<HeadsetPlaybackControl>` (play, pause, next, previous). Sony reports these now. OPPO buds have no playback channel of their own, so they get none and the popover hides the row.
+- **Listening modes** (phase 2): a generic `soundStyle: HeadsetChoice?` (options with ids and titles, current, ones unavailable right now, and an error), for Sony's Standard / Background Music / Cinema with its room size, OnePlus spatial audio and game sound type, Samsung's 360 Audio, and Soundcore's spatial modes. It is shown as a picker on the Sound page.
+- **Noise-control details that only one brand has** stay extras: Sony's adaptive ambient sound and its sensitivity (a toggle and a choice, shown under Ambient Sound), the NC Optimizer (an *action* extra with a progress phase), and the sound-pressure reading (a read-only *value* extra). The `.adaptive` noise mode is reserved for buds that switch between ANC and transparency themselves (OnePlus Adaptive, AirPods-style); Sony's adaptive ambient is a variant of transparency, not this mode.
+- **Extras** (phase 2): brand-specific settings that don't generalise (Sony DSEE, Speak-to-Chat, connection priority; OnePlus game mode, BassWave; Samsung touch lock). These are described generically so the window can render them without per-brand views:
+
+  ```swift
+  enum HeadsetSettingValue { case toggle(Bool), choice(id: UInt8, options: [(UInt8, String)]), level(Int, ClosedRange<Int>),
+                             action(progress: String?), reading(String) }
+  struct HeadsetSetting { let id: String; let title: String; let page: HeadsetSettingsPage; var value: HeadsetSettingValue }
+  ```
+
+  The driver lists the ones the headset reported. The UI shows them on the named page (Sound, Voice, Controls) with standard toggles, pickers and sliders, and writes back with `driver.set(settingID:value:)`. Scenes save them by `id`, under the same "only what the headset reports" rule.
+
+### Driver protocol
+
+`HeadsetDriver` (in the tree) has the shape `SonyDeviceSession` already has: transport events in (`transportDidOpen`, `transportDidFailToOpen`, `transportDidClose`, `receive`), state out (`snapshot`, `onSnapshotChange`, `onReady` once per Bluetooth connection, `log`), and intents (`ensureChannelOpen`, `refreshStatus`, `setNoiseControl`, `setEqualizerPreset`). Every driver keeps the behaviour Sony established:
+
+- Changes made while the channel is closed are queued, one per kind with the newest winning, and sent after the next handshake.
+- A user action re-opens the channel (`ensureChannelOpen`); an open watchdog clears "Connecting…".
+- One request in flight with a timeout and at most 2 retries (OPPO: 1 s, as Sony).
+- An optimistic UI update, corrected by the headset's report. A refusal reverts it and explains why (OPPO: "Put an earbud in your ear…").
+- `onReady` fires once per baseband connection, when battery and mode are known or a timeout after the handshake, and never again on a silent reopen. This drives the HUD.
+
+### Transport
+
+`HeadsetTransport` is `SonyTransport` renamed: `isOpen`, `write`, `openChannel`. Each driver states its `HeadsetTransportKind`: `.rfcomm(serviceUUIDs:)` in order, or `.gatt(service:write:notify:)`. The RFCOMM adapter is today's `SonyBluetoothManager` minus everything Sony-specific: one open at a time, the 12 s open timeout plus `isOpen()` polling, `writeAsync` with buffers freed on completion, the hop to main with bytes copied, the reconnect series 1, 2, 4, 8, 15, 30 s while the headset is baseband-connected, and the single-instance rule. All of section 4.6 of CLAUDE.md applies to every RFCOMM brand unchanged. Two things are per brand: the settle delay (Sony 350 ms, OPPO 300 ms) and the refresh interval (Sony 60 s, OPPO 300 s), which come from the driver's `Timing`. A GATT adapter arrives with the first BLE brand (JBL).
+
+### Detection
+
+`HeadsetBrandDetector.detect(HeadsetDeviceInfo)` decides which driver to start for a newly connected device:
+
+1. SDP service UUIDs naming the control service (Sony MDR v2/v1, OPPO `079A`/`1107`, Nothing `AEAC4A03…`, Soundcore `0CF12D31…`, Samsung, Sennheiser, Xiaomi `FD2D`…). Strongest evidence.
+2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
+3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
+
+Plain SPP is never evidence on its own. Phase 1 covers Sony and the OPPO family; each new driver adds its rule and a test.
+
+### File layout
+
+```text
+OpenSoundLink/Brands/
+├── Common/   HeadsetDriver.swift (snapshot, capabilities, driver/transport/scheduler protocols, detection)
+├── OPPO/     OPPOProtocol.swift (UUIDs, framing, parser), OPPOCommands.swift (payloads, decoders),
+│             OPPOModels.swift (per-model bits), OPPODeviceSession.swift (the driver)
+└── Sony/     (phase 2: today's Bluetooth/Sony*.swift, minus the IOBluetooth adapter)
+Tests/HeadsetCoreTests/   OPPO payload, model and session tests, FakeOPPOBuds
+```
+
+`Brands/` is the `HeadsetCore` SwiftPM target, Foundation-only, and is excluded from `SonyMDRCore`. Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset` and `OPPO` prefixes.
+
+---
+
+## 4. Phase 2: moving Sony behind the abstraction
+
+Do this after `claude/sony-extras` and `claude/automation` are merged, since they touch the same files. Each step is a separate, buildable commit that keeps the app working on Sony headphones.
+
+1. **Shared timers and transport.** Make `MDRScheduler` / `MDRCancellable` / `SonyTransport` typealiases of `HeadsetScheduler` / `HeadsetCancellable` / `HeadsetTransport`, or the other way round, and move `Brands/Common` into `SonyMDRCore`'s sources (or have `SonyMDRCore` depend on `HeadsetCore`). Tests unchanged.
+2. **Sony snapshot mapping.** Add `SonyDeviceStatus.headsetSnapshot` (batteries, noise control with the model's `SoundControlSupport` modes, EQ presets from `EqualizerCapability` / `SonyEQPreset`, `wearingStatus` → `wear`, `playbackState` / `volume` → playback, `listeningModes` / `listeningMode` / `backgroundMusicRoom` → `soundStyle`, firmware, model, errors) and the Sony extras list (DSEE, Speak-to-Chat and its options, connection priority, adaptive ambient and sensitivity, NC Optimizer, sound pressure, auto power off, auto pause, voice guidance, general settings, buttons). Pure functions, unit-tested against today's status values.
+3. **`SonyDeviceSession: HeadsetDriver`.** Conform with thin forwarding: `setNoiseControl` → `setSoundMode`, `setEqualizerPreset(id:)` already exists, and in phase 2's wider protocol `setVolume` / `playbackControl` / `setSoundStyle` → `setPlaybackVolume` / `playbackControl` / `setListeningMode`. Move the Sony files to `Brands/Sony/`, keeping their names.
+4. **Split the manager.** Extract `RFCOMMTransport` and `HeadsetDiscovery` from `SonyBluetoothManager`. The transport takes the service UUID list and timing from the driver. Discovery runs `HeadsetBrandDetector` and creates the driver. A thin `HeadsetController` replaces the manager's public API: it forwards intents to `activeDriver` and the extras to `driver.set(settingID:value:)`. The reconnect series, single-instance rule and diagnostics report stay as they are.
+5. **Brand-neutral state.** Rename `SonyHeadphoneState` to `HeadsetState`. It publishes the `HeadsetSnapshot` fields plus `extras` and keeps the computed helpers the UI uses (`displayName`, `primaryBattery`, `statusText`). The UI's ~30 uses of `state.soundMode`, `supportsDSEE`, etc. move to `noiseControl` and `extras`, one page per commit.
+6. **Scenes.** `SoundScene` stores `noiseSelection` (mode + level), `equalizerPresetID`, optional bands, and `extras: [settingID: value]`. Decode the old JSON keys (`soundMode`, `ambientLevel`, `dseeEnabled`, …) into the new form once, so saved scenes survive. Applying one still sends only what the current headset reports.
+7. **Wire in OPPO.** Add the OPPO rule to discovery, the 300 ms settle and 300 s refresh to its transport timing, and the silent-link fallback to the next service UUID. Put the OPPO session in `HeadsetController`'s factory.
+8. **Docs.** Update CLAUDE.md §3–4 and the README (supported models, credits for QuickBuds and Gadgetbridge).
+
+### What the popover and window need, for every brand
+
+- **Device header:** battery rings from `batteries` (L / R / Case for earbuds, one ring for over-ear) and the glyph from `form`. These are already brand-neutral in the current views.
+- **Sound-mode pills:** `noiseControl.modes`, in the driver's order, with system SF Symbols. Adaptive adds a fourth pill when offered. Levels (`noiseCancellingLevels`) appear as a segmented control under the pills while Noise Cancelling is selected. That control takes the place Sony's ambient slider holds under Ambient Sound, which stays as a Sony extra.
+- **EQ:** a preset menu from `equalizer.presets`, with "Custom" for an unknown id, and the band editor only when the bands capability is present.
+- **Extras:** generic toggles, pickers and sliders on the pages the driver names. Every Sony control becomes one, so the Sony UI looks the same as today.
+- **Playback and wearing:** the popover's now-playing row (play / pause, previous / next, volume) and the wearing line read `playback` and `wear`, and hide when they're nil.
+- **HUD and ⌥⌘A:** the HUD shows the lowest bud battery and the current mode name. The hotkey cycles `noiseControl.modes` (levels skipped), so it works for every brand.
+- **My Device / About:** model name, firmware, brand display name, and a brand-neutral glyph. No vendor artwork.
+- **Activity / diagnostics:** the driver's `log` lines. The report header names the brand, model ID and service UUID.
+
+---
+
+## 5. What needs real earbuds
+
+The OPPO core is tested against a simulated pair built from the documented frames, not against real buds. Someone needs to confirm on hardware:
+
+- The connect path on macOS: that IOBluetooth opens service `079A` (or SPP on realme), and the 8 s silent-link fallback.
+- The handshake on a OnePlus pair, a realme pair and an OPPO pair, including a realme model that has no `0x0205` in its bitmap and a T100/T110 (own Seq).
+- Battery pushes, including the case with the lid open and closed (the case reports only with the lid open on Buds 4), and the 5-minute re-read.
+- Noise-control writes and read-back on each table entry other than the Buds 4 and Air7 Pro, whose owners already confirmed them upstream. The flat (Buds Z2 / Enco X) and Nord Buds 3 Pro layouts come only from the vendor model list.
+- EQ preset ids per model, and the `0x0504` change report.
+- That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
+- Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
