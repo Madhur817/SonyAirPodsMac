@@ -1,70 +1,87 @@
-# SonyAirPodsMac
+# OpenSoundLink
 
-A menu-bar-only macOS 13+ companion for Sony headphones (WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C510/C700N, LinkBuds, WH-CH720N) with an AirPods-style experience:
+[![Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml/badge.svg)](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml)
 
-- Menu bar popover with Noise Cancelling / Ambient / Off pills, ambient level and Focus on Voice, EQ preset, DSEE Extreme and Speak-to-Chat
-- Button controls: what each earbud's button does, which modes the sound-mode button cycles through, touch panel on/off (shown only on models that report them)
-- Multipoint: lists the phones and computers the headset is paired with, and lets you connect, disconnect or switch which one plays audio (models with multipoint)
-- Floating HUD banner when the headset connects (battery ring, %, sound mode) that dismisses itself after 3 s
-- **⌥⌘A** cycles Noise Cancelling → Ambient → Off and shows the HUD
-- Fully local: Bluetooth Classic RFCOMM only, no network, no accounts
+A free, open-source companion for wireless headphones on macOS 13 or later. No account and no cloud: it talks to your headphones over Bluetooth and nothing else.
 
-## Build & run
+It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
+
+## Features
+
+- **Menu bar:** a small popover with the battery, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE and Speak-to-Chat. The icon hides while no headphones are connected (you can turn that off in Settings).
+- **Main window:** a 3D model of your headphones, the battery of each earbud and the case, and every setting your headset reports:
+  - **Sound:** EQ presets, a band editor with Clear Bass, DSEE, connection priority (sound quality or stable connection)
+  - **Voice:** Speak-to-Chat and voice guidance
+  - **Controls:** what each earbud's button does, which modes the sound-mode button steps through, wearing detection, automatic power off
+  - **Connections:** the devices the headset is paired with (connect, disconnect, choose which one plays audio), keep audio on this Mac, pairing mode
+  - **Activity:** a live log of the Bluetooth traffic, to attach to bug reports
+- **Connected banner:** when the headset connects, a banner shows its battery and sound mode, then fades out after 3 s.
+- **⌥⌘A** cycles the sound modes from any app.
+- Controls appear only when the headset reports them, so you don't see options your model lacks.
+
+## Install
+
+No release has been published yet. Until then, either build it yourself (below) or download the latest build: open the newest successful run of [Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub).
+
+These builds are ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**. macOS then asks for Bluetooth access.
+
+## Build from source
 
 ```bash
 brew install xcodegen
-xcodegen generate          # creates SonyAirPodsMac.xcodeproj from project.yml
-open SonyAirPodsMac.xcodeproj
+xcodegen generate          # creates OpenSoundLink.xcodeproj from project.yml
+open OpenSoundLink.xcodeproj
 ```
 
-Choose your signing team under *Signing & Capabilities*, then Run. The app is not sandboxed (IOBluetooth RFCOMM requires that), so it's distributed outside the Mac App Store, e.g. Developer ID + notarization.
-
-On first launch, macOS asks for Bluetooth permission (`NSBluetoothAlwaysUsageDescription`).
+Choose your signing team under *Signing & Capabilities*, then Run. The app isn't sandboxed (IOBluetooth RFCOMM requires that), so it's distributed outside the Mac App Store.
 
 ## Tests
 
-The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, and `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
+The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, and `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
 ```
 
-In Xcode, the same tests run as the `SonyAirPodsMacTests` target (⌘U).
+In Xcode, the same tests run as the `OpenSoundLinkTests` target (⌘U).
 
 ## Layout
 
 ```
-SonyAirPodsMac/
-├── App/          SonyAirPodsMacApp.swift (@main), AppDelegate.swift (status item, popover, HUD panel)
+OpenSoundLink/
+├── App/          OpenSoundLinkApp.swift (@main), AppDelegate.swift (status item, popover, HUD panel),
+│                 MainWindowController.swift
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
 │                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift
-├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, VisualEffectBlur.swift
-└── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon)
-Tests/SonyAirPodsMacTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
+├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift (3D model),
+│                 Theme.swift, VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
+└── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
+                  AppInfo.swift
+Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
 ```
 
 ## How the connection works
 
 1. `IOBluetoothDevice.register(forConnectNotifications:)` reports a connected device. It counts as a Sony headset if its SDP records include an MDR service UUID (v2 `956C7B26-…` is tried before v1 `96CC203E-…`). Model names are a fallback for devices with no cached SDP records.
-2. The RFCOMM channel for that service is opened asynchronously. If it fails, the other MDR service is tried, with up to 3 rounds of attempts.
-3. **Handshake:** the app sends Init (`00 00`). The reply's payload length gives the protocol version (4 bytes = v1, 8 bytes = v2). If no reply arrives within 2.5 s, the version is taken from the SDP UUID.
-4. Status queries follow: battery, ANC state, DSEE, Speak-to-Chat, EQ. For ANC on v2, the app asks with both sub-commands (`0x15` and `0x17`) and learns the headset's payload layout from its reply.
-5. **Idle close:** Sony closes the control channel when no audio is playing. `rfcommChannelClosed` marks the channel closed but keeps the device connected. Opening the popover, pressing the hotkey or changing a control reopens the channel. The command waits in a queue (one per kind, newest wins) and is sent after the new handshake.
+2. The app opens the RFCOMM channel for that service (one open at a time, 12 s timeout), waits 350 ms for the headset to settle, then sends Init (`00 00`). The reply's payload length gives the protocol version (4 bytes = v1, 8 bytes = v2). If no reply arrives within 2.5 s, the version is taken from the SDP UUID.
+3. Status queries follow: battery, sound mode, DSEE, Speak-to-Chat, EQ, and the lists of settings the headset supports. For ANC on v2, the app asks with both sub-commands (`0x15` and `0x17`) and learns the headset's payload layout from its reply.
+4. **The channel stays open** while the headset is connected, and the battery is re-read every 60 s. If the channel drops while the headset is still connected, the app reconnects on its own after 1, 2, 4, 8, 15 and 30 s; opening the menu or the window retries at once. A change made meanwhile waits in a queue (one per kind, newest wins) and is sent after the new handshake.
+5. The "Connected" banner appears once per connection, after the handshake, when the battery and sound mode are known.
 
 ## Model differences
 
-- **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the popover hides the Noise Cancelling pill and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode section is hidden. Ambient-only models use their own ANC sub-commands (`0x22` with level, `0x21` on/off), and an unlisted model that answers on one of them is switched to ambient-only automatically.
+- **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the Noise Cancelling option is hidden and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode controls are hidden. Ambient-only models use their own ANC sub-commands (`0x22` with level, `0x21` on/off), and an unlisted model that answers on one of them is switched to ambient-only automatically.
 - **Button controls and multipoint:** probed, not looked up. A control or the device list appears only if the headset answers the query.
 - **Earbud batteries:** flagship earbuds answer the L/R query `22 09`, budget ones (WF-C500/C510/C700N) only `22 01`. v2 earbuds are asked with both. Over-ear vs earbuds is guessed from the name, then settled by which battery replies arrive.
 - **DSEE, Speak-to-Chat, EQ:** a control is hidden if the headset doesn't answer its query within 4 s.
-- To report a misbehaving model: **⋯ → Copy Diagnostics** in the popover copies a packet trace.
+- To report a misbehaving model: **Settings → Diagnostics → Copy**, or **Activity → Copy Report**, copies the connection details and a packet trace.
 
-## Protocol corrections vs. the original spec
+## Protocol notes
 
-The byte layouts were checked against two open-source implementations of Sony's protocol: Gadgetbridge's Sony headphones support and Plutoberth/SonyHeadphonesClient. These parts of the original CLAUDE.md spec were wrong and are implemented differently here:
+The byte layouts were checked against two open-source implementations of Sony's protocol: Gadgetbridge's Sony headphones support and Plutoberth/SonyHeadphonesClient. The project's first spec had these parts wrong; the code implements the verified layouts:
 
-| Item | Original spec | Implemented (verified) |
+| Item | First spec | Implemented (verified) |
 |---|---|---|
 | Escape bytes | `3D 1C / 3D 1D / 3D 1E` | `3D 2C / 3D 2D / 3D 2E` (escaped byte = byte & `0xEF`) |
 | Command data type | `0x00` (v1), `0x0C` (v2) | `0x0C` for both. The device may also send `0x0E` |
@@ -75,7 +92,7 @@ The byte layouts were checked against two open-source implementations of Sony's 
 | DSEE | `E8 01 <on>` | v1 `E8 02 00 <on>`, v2 `E8 01 <on>` |
 | Speak-to-Chat | `F8 04 <on> 00` (on v1, `F8 04` is **auto power-off**) | v1 `F8 05 01 <on>`, v2 `F8 0C <on ? 00 : 01> 01` |
 
-These commands weren't in the spec. They were added from the same sources, plus mos9527/SonyHeadphonesClient (libmdr) for ambient-only sound control and multipoint:
+These commands came from the same sources, plus mos9527/SonyHeadphonesClient (libmdr) for ambient-only sound control and multipoint:
 
 | Function | Bytes |
 |---|---|
@@ -88,4 +105,17 @@ These commands weren't in the spec. They were added from the same sources, plus 
 | Connect / disconnect / forget | `3C <kind> <01\|00\|02> <MAC×17>`; result notify `3D <kind> <action> <result> <MAC>` |
 | Play audio from device | `3C 01 <MAC×17>`; result notify `3D 01 <result> <MAC>` |
 
-Not yet confirmed on real hardware: these layouts are reverse-engineered by those projects, and this app hasn't been run against each model. The v2 Speak-to-Chat flag inversion is flagged as uncertain upstream. Check `SonyCommandDefinitions.swift` first if a model misbehaves.
+These layouts are reverse-engineered by those projects. The app is tested on a WF-C510; other models follow the same sources but haven't all been tried, and the v2 Speak-to-Chat flag inversion is marked uncertain upstream. If a model misbehaves, check `SonyCommandDefinitions.swift` first.
+
+## Credits
+
+- [Open Sound Connect](https://github.com/clever-mechanisms/open-sound-connect): the feature set, and how to keep the connection reliable on macOS
+- [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): Sony protocol research
+- [SonyHeadphonesClient](https://github.com/Plutoberth/SonyHeadphonesClient) (Plutoberth): protocol reference
+- [SonyHeadphonesClient / libmdr](https://github.com/mos9527/SonyHeadphonesClient) (mos9527): ambient-only sound control and multipoint
+
+## License
+
+[GPL-3.0](LICENSE).
+
+Not affiliated with or endorsed by Sony. Sony and the product names above are trademarks of their owners.

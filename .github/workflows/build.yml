@@ -10,6 +10,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The product name from project.yml (also the scheme and .xcodeproj name).
+  APP_NAME: OpenSoundLink
+
 jobs:
   build:
     runs-on: macos-15
@@ -34,8 +38,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project SonyAirPodsMac.xcodeproj \
-            -scheme SonyAirPodsMac \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
             -configuration Release \
             -destination 'generic/platform=macOS' \
             -derivedDataPath build \
@@ -53,15 +57,15 @@ jobs:
 
       - name: Package
         run: |
-          APP=build/Build/Products/Release/SonyAirPodsMac.app
+          APP="build/Build/Products/Release/$APP_NAME.app"
           codesign --verify --deep --verbose=2 "$APP"
-          lipo -archs "$APP/Contents/MacOS/SonyAirPodsMac"
-          ditto -c -k --keepParent "$APP" SonyAirPodsMac.zip
+          lipo -archs "$APP/Contents/MacOS/$APP_NAME"
+          ditto -c -k --keepParent "$APP" "$APP_NAME.zip"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: SonyAirPodsMac-app
-          path: SonyAirPodsMac.zip
+          name: ${{ env.APP_NAME }}-app
+          path: ${{ env.APP_NAME }}.zip
           retention-days: 30
 
       - uses: actions/upload-artifact@v6

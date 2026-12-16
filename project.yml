@@ -1,8 +1,8 @@
 # XcodeGen spec. Generate the Xcode project with:
 #   brew install xcodegen && xcodegen generate
-name: SonyAirPodsMac
+name: OpenSoundLink
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: io.github.madhur817
   deploymentTarget:
     macOS: "13.0"
   createIntermediateGroups: true
@@ -13,11 +13,11 @@ settings:
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
-  SonyAirPodsMac:
+  OpenSoundLink:
     type: application
     platform: macOS
     sources:
-      - path: SonyAirPodsMac
+      - path: OpenSoundLink
         excludes:
           - Info.plist
           - "*.entitlements"
@@ -29,33 +29,33 @@ targets:
       - sdk: ServiceManagement.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.SonyAirPodsMac
-        PRODUCT_NAME: SonyAirPodsMac
-        INFOPLIST_FILE: SonyAirPodsMac/Info.plist
-        CODE_SIGN_ENTITLEMENTS: SonyAirPodsMac/SonyAirPodsMac.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhur817.OpenSoundLink
+        PRODUCT_NAME: OpenSoundLink
+        INFOPLIST_FILE: OpenSoundLink/Info.plist
+        CODE_SIGN_ENTITLEMENTS: OpenSoundLink/OpenSoundLink.entitlements
         CODE_SIGN_STYLE: Automatic
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES
-  SonyAirPodsMacTests:
+  OpenSoundLinkTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: Tests/SonyAirPodsMacTests
+      - path: Tests/OpenSoundLinkTests
     dependencies:
-      - target: SonyAirPodsMac
+      - target: OpenSoundLink
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.SonyAirPodsMacTests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhur817.OpenSoundLinkTests
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: $(TEST_HOST)
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/SonyAirPodsMac.app/Contents/MacOS/SonyAirPodsMac
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/OpenSoundLink.app/Contents/MacOS/OpenSoundLink
 schemes:
-  SonyAirPodsMac:
+  OpenSoundLink:
     build:
       targets:
-        SonyAirPodsMac: all
-        SonyAirPodsMacTests: [test]
+        OpenSoundLink: all
+        OpenSoundLinkTests: [test]
     test:
       targets:
-        - SonyAirPodsMacTests
+        - OpenSoundLinkTests

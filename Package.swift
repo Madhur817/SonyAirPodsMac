@@ -8,7 +8,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "SonyMDRCore",
+    name: "OpenSoundLink",
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "SonyMDRCore", targets: ["SonyMDRCore"])
@@ -16,7 +16,7 @@ let package = Package(
     targets: [
         .target(
             name: "SonyMDRCore",
-            path: "SonyAirPodsMac/Bluetooth",
+            path: "OpenSoundLink/Bluetooth",
             // The manager needs IOBluetooth (macOS only); it's built by the app target.
             exclude: ["SonyBluetoothManager.swift"],
             sources: ["SonyCommandDefinitions.swift", "SonyProtocolEngine.swift", "SonyDeviceSession.swift"]
@@ -24,7 +24,7 @@ let package = Package(
         .testTarget(
             name: "SonyMDRCoreTests",
             dependencies: ["SonyMDRCore"],
-            path: "Tests/SonyAirPodsMacTests"
+            path: "Tests/OpenSoundLinkTests"
         )
     ]
 )

@@ -1,7 +1,7 @@
-# CLAUDE.md — Native macOS Sony Headphones Companion (`SonyAirPodsMac`)
+# CLAUDE.md — OpenSoundLink (open-source headphone companion; Sony MDR protocol today)
 
 ## Role & Objective
-Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain a lightweight, zero-Dock, native macOS menu-bar companion app for Sony wireless headphones and earbuds (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, LinkBuds, WH-CH720N) that replicates the seamless UX of Apple's AirPods on macOS.
+Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLink: a free (GPL-3.0), lightweight, native macOS menu-bar companion for wireless headphones that replicates the seamless UX of Apple's AirPods on macOS. It supports Sony headphones and earbuds today (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N). The name is deliberately neither Sony- nor Mac-specific: other brands and platforms may follow.
 
 ## 1. Product & UX Requirements
 - **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + a deliberately minimal `NSPopover` (device, battery, sound mode, ambient level, EQ, DSEE, Speak-to-Chat, Settings, Quit). The icon hides while no headphones are connected (setting, on by default).
@@ -20,14 +20,16 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain a lightweig
 
 ## 3. Architecture
 ```text
-SonyAirPodsMac/
-├── App/          SonyAirPodsMacApp.swift, AppDelegate.swift (status item, popover, ConnectionHUDController)
+OpenSoundLink/
+├── App/          OpenSoundLinkApp.swift, AppDelegate.swift (status item, popover, ConnectionHUDController),
+│                 MainWindowController.swift
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
 │                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
-├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, VisualEffectBlur.swift
-└── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift
-Tests/SonyAirPodsMacTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
+├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift, Theme.swift,
+│                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, SettingsPages)
+└── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
+Tests/OpenSoundLinkTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 ```
 
 ## 4. Sony MDR Protocol (RFCOMM) — corrected and verified
@@ -90,6 +92,7 @@ Modelled on Open Sound Connect, which works reliably on macOS:
 `rfcommChannelClosed` keeps `isDeviceConnected` while `device.isConnected()`. Queued intents (one per kind, newest wins) are sent after the new handshake. A sound-mode change waits for the first ANC reply when the layout isn't known yet, with a 1.5 s fallback to the default layout.
 
 ## 5. Conventions
+- The product name is set once, in `project.yml` (`PRODUCT_NAME`; also the target, scheme and bundle ID `io.github.madhur817.OpenSoundLink`). Swift code reads it via `AppInfo.name`, CI via `APP_NAME`; never hard-code it in UI strings. Types that implement Sony's protocol keep their `Sony` prefix. Earlier builds used `com.example.SonyAirPodsMac` (`AppInfo.legacyBundleIdentifiers`): their running copies are asked to quit and their settings are copied once.
 - All state mutations run on the main thread; IOBluetooth callbacks hop there first.
 - UI targets macOS 13: no `@Observable`, `onChange(of:initial:)`, `ContentUnavailableView` or `symbolEffect`.
 - Command bytes live only in `SonyCommandDefinitions.swift`, with a unit test for each payload.
