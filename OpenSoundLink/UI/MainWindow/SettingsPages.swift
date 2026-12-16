@@ -594,15 +594,11 @@ struct AboutPage: View {
         PageScaffold("About") {
             Card {
                 HStack(spacing: 16) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.6)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                        Image(systemName: "headphones")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(Theme.accentText)
-                    }
-                    .frame(width: 64, height: 64)
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 72, height: 72)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(AppInfo.name).font(.system(size: 18, weight: .bold))
                         Text(version).font(.system(size: 12)).foregroundStyle(.secondary)

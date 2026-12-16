@@ -1,6 +1,8 @@
 # OpenSoundLink
 
-[![Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml/badge.svg)](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml)
+<img src="OpenSoundLink/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" height="128" alt="">
+
+[![Build macOS app](https://github.com/MadhurKalia/OpenSoundLink/actions/workflows/build.yml/badge.svg)](https://github.com/MadhurKalia/OpenSoundLink/actions/workflows/build.yml)
 
 A free, open-source companion for wireless headphones on macOS 13 or later. No account and no cloud: it talks to your headphones over Bluetooth, and to GitHub only to check for updates.
 
@@ -23,12 +25,12 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 ## Install
 
-No release has been published yet. Until then, build it yourself (below) or download the latest build: open the newest successful run of [Build macOS app](https://github.com/Madhur817/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub).
+No release has been published yet. Until then, build it yourself (below) or download the latest build: open the newest successful run of [Build macOS app](https://github.com/MadhurKalia/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub).
 
 Once releases are out:
 
-- **Homebrew:** `brew install --cask madhur817/tap/opensoundlink`
-- **By hand:** download `OpenSoundLink-<version>.zip` from [Releases](https://github.com/Madhur817/OpenSoundLink/releases), unzip it and move `OpenSoundLink.app` to Applications.
+- **Homebrew:** `brew install --cask madhurkalia/tap/opensoundlink`
+- **By hand:** download `OpenSoundLink-<version>.zip` from [Releases](https://github.com/MadhurKalia/OpenSoundLink/releases), unzip it and move `OpenSoundLink.app` to Applications.
 
 The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway** (the Homebrew cask does this for you). macOS then asks for Bluetooth access.
 
@@ -79,6 +81,7 @@ OpenSoundLink/
 Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template, filled in by the Release workflow
+packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
 ```
 
 ## How the connection works
