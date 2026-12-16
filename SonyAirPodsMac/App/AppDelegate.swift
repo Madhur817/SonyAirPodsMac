@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var bluetooth = SonyBluetoothManager(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)
+    private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth)
     private var hotkey: HotkeyManager?
 
     private var statusItem: NSStatusItem?
@@ -27,8 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: NSApplicationDelegate
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Belt and braces with LSUIElement: never show a Dock icon.
+        // Menu-bar app: no Dock icon unless the main window is open.
         NSApp.setActivationPolicy(.accessory)
+        UserDefaults.standard.register(defaults: [AppSettings.hideMenuBarIconWhenDisconnected: true])
 
         setUpStatusItem()
         setUpPopover()
@@ -36,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         bluetooth.onDeviceReady = { [weak self] in
             guard let self = self, !self.popover.isShown else { return }
+            // The window already shows it.
+            if self.mainWindow.isVisible && NSApp.isActive { return }
             self.hud.show(reason: .connected)
         }
         // Two copies would fight over the headset's single control channel
@@ -53,6 +57,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hotkey?.register() == false {
             NSLog("[SonyAirPodsMac] ⌥⌘A is already taken by another app")
         }
+
+        // First launch: show the window once, so the app is easy to find even
+        // when the menu bar icon is hidden (no headphones connected yet).
+        if !UserDefaults.standard.bool(forKey: AppSettings.hasShownWelcome) {
+            UserDefaults.standard.set(true, forKey: AppSettings.hasShownWelcome)
+            mainWindow.show()
+        }
+    }
+
+    func showMainWindow(section: MainSection? = nil) {
+        closePopover()
+        mainWindow.show(section: section)
+    }
+
+    /// Opening the app again (Finder, Spotlight, Dock) shows the main window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        mainWindow.show()
+        return false
+    }
+
+    /// Closing the window doesn't quit: the menu bar item keeps running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     private func startBluetooth() {
@@ -106,12 +133,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let battery = state.primaryBattery { tooltip += " — \(battery.level)%" }
         }
         button.toolTip = tooltip
+
+        // Optionally hide the icon while no headphones are connected.
+        let hide = UserDefaults.standard.bool(forKey: AppSettings.hideMenuBarIconWhenDisconnected)
+        let visible = state.isDeviceConnected || !hide || popover.isShown
+        if statusItem?.isVisible != visible { statusItem?.isVisible = visible }
     }
 
     private func observeState() {
         // Any published change can affect the icon or tooltip; coalesce to one
         // update per run-loop turn.
         state.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateStatusItem() }
+            .store(in: &cancellables)
+        // The "show only when connected" setting.
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
@@ -123,7 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
-            rootView: MenuBarPopoverView(state: state, manager: bluetooth)
+            rootView: MenuBarPopoverView(state: state, manager: bluetooth, onOpenMainWindow: { [weak self] in
+                self?.closePopover()
+                self?.mainWindow.show()
+            })
         )
     }
 

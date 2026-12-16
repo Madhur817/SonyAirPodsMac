@@ -2,7 +2,7 @@
 //  SonyAirPodsMacApp.swift
 //  SonyAirPodsMac
 //
-//  Menu-bar-only app: all UI lives in AppDelegate's NSStatusItem/NSPopover.
+//  Menu-bar app: the popover and main window are owned by AppDelegate.
 //  LSUIElement = YES in Info.plist keeps it out of the Dock and app switcher.
 //
 
@@ -16,6 +16,13 @@ struct SonyAirPodsMacApp: App {
         // A scene is required; an empty Settings scene opens no window.
         Settings {
             EmptyView()
+        }
+        .commands {
+            // ⌘, opens the main window's Settings page instead of an empty window.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { appDelegate.showMainWindow(section: .settings) }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }

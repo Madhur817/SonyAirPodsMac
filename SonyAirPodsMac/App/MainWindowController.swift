@@ -1,0 +1,62 @@
+//
+//  MainWindowController.swift
+//  SonyAirPodsMac
+//
+//  Owns the main window. The app is a menu-bar (accessory) app; while the
+//  window is open it becomes a regular app so it shows in the Dock and
+//  ⌘-Tab, and goes back to accessory when the window closes.
+//
+
+import AppKit
+import SwiftUI
+
+final class MainWindowController: NSObject, NSWindowDelegate {
+    private let state: SonyHeadphoneState
+    private let manager: SonyBluetoothManager
+    let router = MainWindowRouter()
+    private var window: NSWindow?
+
+    init(state: SonyHeadphoneState, manager: SonyBluetoothManager) {
+        self.state = state
+        self.manager = manager
+        super.init()
+    }
+
+    var isVisible: Bool { window?.isVisible ?? false }
+
+    func show(section: MainSection? = nil) {
+        let window = self.window ?? makeWindow()
+        if let section = section { router.selection = section }
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        // Fresh status every time the window comes up.
+        manager.ensureControlChannel()
+        manager.refreshStatus()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered,
+                              defer: false)
+        window.title = "SonyAirPodsMac"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 920, height: 640)
+        window.contentViewController = NSHostingController(
+            rootView: MainWindowView(state: state, router: router, manager: manager)
+        )
+        window.setFrameAutosaveName("MainWindow")
+        if !window.setFrameUsingName("MainWindow") { window.center() }
+        window.delegate = self
+        self.window = window
+        return window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        // Back to a menu-bar-only app.
+        DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+    }
+}
