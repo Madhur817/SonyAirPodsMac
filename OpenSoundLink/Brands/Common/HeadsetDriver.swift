@@ -8,7 +8,7 @@
 //  bytes (`HeadsetTransport`), and how a connected device is matched to a
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
-//  Phase 1: the OPPO / OnePlus / realme and Soundcore sessions implement this. The Sony
+//  Phase 1: the OPPO / OnePlus / realme, Nothing / CMF and Soundcore sessions implement this. The Sony
 //  code keeps its own types until phase 2 moves it behind the same protocol.
 //  Not wired into the app yet.
 //
@@ -28,12 +28,15 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case oppoFamily
     /// Anker Soundcore.
     case soundcore
+    /// Nothing and its CMF sub-brand (the Nothing X protocol).
+    case nothing
 
     var displayName: String {
         switch self {
         case .sony: return "Sony"
         case .oppoFamily: return "OPPO, OnePlus, realme"
         case .soundcore: return "Soundcore"
+        case .nothing: return "Nothing, CMF"
         }
     }
 }
@@ -316,6 +319,9 @@ enum HeadsetBrandDetector {
         if let uuid = uuids.sorted().first(where: SoundcoreProtocol.isVendorServiceUUID) {
             return Match(brand: .soundcore, evidence: .serviceUUID(uuid))
         }
+        if uuids.contains(NothingProtocol.serviceUUID) {
+            return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
+        }
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
@@ -324,6 +330,9 @@ enum HeadsetBrandDetector {
         }
         if SoundcoreProtocol.nameLooksLikeSoundcore(device.name) {
             return Match(brand: .soundcore, evidence: .name)
+        }
+        if NothingProtocol.nameLooksLikeFamily(device.name) {
+            return Match(brand: .nothing, evidence: .name)
         }
         if sonyNameLooksLikeHeadset(device.name) {
             return Match(brand: .sony, evidence: .name)

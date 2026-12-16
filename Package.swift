@@ -4,8 +4,9 @@
 // IOBluetooth, so they can be tested with `swift test` on any Mac or Linux
 // box: the MDR protocol core (framing, ACK state machine, command payloads,
 // device session) with the scene logic and scene automation built on it, the
-// brand-neutral headset model with the OPPO / OnePlus / realme and Soundcore
-// protocol cores (not in the app's UI yet; see docs/multi-brand.md), the
+// brand-neutral headset model with the OPPO / OnePlus / realme, Nothing / CMF
+// and Soundcore protocol cores (not in the app's UI yet; see
+// docs/multi-brand.md), the
 // updater's version/release logic and the "Move to Applications" decision.
 // The app itself is built from the Xcode project (see project.yml).
 //
@@ -53,8 +54,9 @@ let package = Package(
             path: "Tests/OpenSoundLinkTests"
         ),
         .target(
-            // Brand-neutral headset types (Brands/Common) and the OPPO /
-            // OnePlus / realme protocol core (Brands/OPPO). Foundation-only.
+            // Brand-neutral headset types (Brands/Common) and the protocol
+            // cores: OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
+            // (Brands/Nothing). Foundation-only.
             name: "HeadsetCore",
             path: "OpenSoundLink/Brands"
         ),
