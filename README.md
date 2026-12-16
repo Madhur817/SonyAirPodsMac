@@ -9,6 +9,20 @@ A menu-bar-only macOS 13+ companion for Sony headphones (WH-1000XM3–XM6, WF-10
 - **⌥⌘A** cycles Noise Cancelling → Ambient → Off and shows the HUD
 - Fully local: Bluetooth Classic RFCOMM only, no network, no accounts
 
+## Install & updates
+
+**Homebrew:**
+
+```bash
+brew install --cask madhur817/tap/opensoundlink
+```
+
+**By hand:** download `OpenSoundLink-<version>.zip` from [Releases](https://github.com/Madhur817/OpenSoundLink/releases), unzip it and move `OpenSoundLink.app` to `/Applications`. Releases are ad-hoc signed, not notarized, so macOS blocks the first launch: click *Open Anyway* in *System Settings → Privacy & Security*, or run `xattr -dr com.apple.quarantine /Applications/OpenSoundLink.app`. The Homebrew cask does this for you.
+
+**Updates:** about once a day the app asks GitHub for the latest release. It's an anonymous request to `api.github.com` whose User-Agent is just the app's name and version, and apart from downloading an update it's the app's only network traffic. When a newer version is out, the Updates section in Settings shows its notes and *Install & Relaunch*: the app downloads the zip, checks it against the release's `.sha256`, makes sure it's the same app (bundle identifier), newer and intact (code signature), replaces itself and relaunches. Turn off *Check for updates automatically* to stop the daily check; *Check Now* still works. If the app can't replace itself (it was opened from Downloads without being moved, or its folder isn't writable), it selects the new version in Finder for you to move into place. Because releases are ad-hoc signed, macOS may ask for Bluetooth access again after an update. Nothing shows up until at least one release has been published.
+
+**Releasing:** push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the *Release* workflow with a version. It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.zip` and its `.sha256` with generated release notes. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without the secret, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
+
 ## Build & run
 
 ```bash

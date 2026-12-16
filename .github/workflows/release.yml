@@ -1,0 +1,250 @@
+name: Release
+
+# Builds a release from a pushed v* tag, or from a version typed into
+# "Run workflow", and publishes <APP_NAME>-<version>.zip plus its .sha256 as a
+# GitHub release: the in-app updater and the Homebrew cask download these.
+# With a HOMEBREW_TAP_TOKEN secret it also updates the cask in
+# <owner>/homebrew-tap (Casks/<app name, lowercased>.rb).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 1.2.0 (tags this commit as v1.2.0)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Only build and package (download the result from the run); publish nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The Xcode project, scheme and product (PRODUCT_NAME in project.yml) all
+  # have this name, and the release files are named after it. Renaming the
+  # app means changing this line.
+  APP_NAME: OpenSoundLink
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Work out the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          PATTERN='^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$VERSION" =~ $PATTERN ]]; then
+            echo "::error::'$VERSION' isn't a version like 1.2.0 or 1.3.0-beta.1"
+            exit 1
+          fi
+          ZIP="$APP_NAME-$VERSION.zip"
+          {
+            echo "version=$VERSION"
+            echo "tag=v$VERSION"
+            echo "zip=$ZIP"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $APP_NAME $VERSION as $ZIP"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Unit tests
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (Release, universal, ad-hoc signed)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath build \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            build | tee build.log
+
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP: ${{ steps.version.outputs.zip }}
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release/$APP_NAME.app"
+          INFO="$APP/Contents/Info.plist"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$INFO" 2>/dev/null || true; }
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+          codesign --verify --deep --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/$(plist CFBundleExecutable)"
+          BUILT_VERSION=$(plist CFBundleShortVersionString)
+          BUNDLE_ID=$(plist CFBundleIdentifier)
+          if [ "$BUILT_VERSION" != "$VERSION" ]; then
+            echo "::error::The app reports version '$BUILT_VERSION', expected $VERSION"
+            exit 1
+          fi
+          UPDATE_REPOSITORY=$(plist UpdateGitHubRepository)
+          if [ -z "$UPDATE_REPOSITORY" ]; then
+            echo "::warning::The app has no UpdateGitHubRepository in Info.plist, so it won't find updates."
+          elif [ "$(lower "$UPDATE_REPOSITORY")" != "$(lower "$GITHUB_REPOSITORY")" ]; then
+            echo "::warning::The app looks for updates in $UPDATE_REPOSITORY (UpdateGitHubRepository in Info.plist), but this release goes to $GITHUB_REPOSITORY."
+          fi
+          echo "Built $BUNDLE_ID $BUILT_VERSION ($(plist CFBundleVersion))"
+
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/$ZIP"
+          (cd dist && shasum -a 256 "$ZIP" > "$ZIP.sha256")
+          cat "dist/$ZIP.sha256"
+          {
+            echo "sha256=$(cut -d ' ' -f 1 "dist/$ZIP.sha256")"
+            echo "bundle_id=$BUNDLE_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Render the Homebrew cask
+        id: cask
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+          BUNDLE_ID: ${{ steps.package.outputs.bundle_id }}
+        run: |
+          set -euo pipefail
+          # The one template in packaging/homebrew/; its file name doesn't matter.
+          set -- packaging/homebrew/*.rb
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::Expected exactly one cask template in packaging/homebrew/"
+            exit 1
+          fi
+          TEMPLATE="$1"
+          TOKEN=$(printf '%s' "$APP_NAME" | tr '[:upper:] ' '[:lower:]-')
+          {
+            echo "# Written by the release workflow of https://github.com/$GITHUB_REPOSITORY; the next release replaces it."
+            # Drop the template's own header comment, fill in the placeholders.
+            sed -e '/^#/d' \
+                -e "s|__CASK_TOKEN__|$TOKEN|g" \
+                -e "s|__APP_NAME__|$APP_NAME|g" \
+                -e "s|__VERSION__|$VERSION|g" \
+                -e "s|__SHA256__|$SHA256|g" \
+                -e "s|__BUNDLE_ID__|$BUNDLE_ID|g" \
+                -e "s|__REPOSITORY__|$GITHUB_REPOSITORY|g" \
+                "$TEMPLATE"
+          } > "dist/$TOKEN.rb"
+          if grep -n '__[A-Z0-9_]*__' "dist/$TOKEN.rb"; then
+            echo "::error::The cask still has placeholders (listed above)"
+            exit 1
+          fi
+          if command -v ruby >/dev/null; then ruby -c "dist/$TOKEN.rb"; fi
+          cat "dist/$TOKEN.rb"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.APP_NAME }}-${{ steps.version.outputs.version }}
+          path: dist/
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: release-build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Publish the GitHub release
+        id: publish
+        if: github.event_name == 'push' || !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP: ${{ steps.version.outputs.zip }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing its files"
+            gh release upload "$TAG" "dist/$ZIP" "dist/$ZIP.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            # 1.3.0-beta.1 and the like are pre-releases, which the updater skips.
+            PRERELEASE=""
+            case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
+            gh release create "$TAG" "dist/$ZIP" "dist/$ZIP.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$APP_NAME $VERSION" \
+              --generate-notes \
+              --target "$GITHUB_SHA" \
+              ${PRERELEASE:+"$PRERELEASE"}
+          fi
+
+      - name: Check whether to update the Homebrew tap
+        id: tap
+        if: steps.publish.outcome == 'success'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "No HOMEBREW_TAP_TOKEN secret, so the Homebrew tap isn't updated."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            case "$VERSION" in
+              *-*)
+                echo "$VERSION is a pre-release; the Homebrew tap keeps the last stable version."
+                echo "enabled=false" >> "$GITHUB_OUTPUT" ;;
+              *)
+                echo "enabled=true" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+
+      - name: Update the Homebrew tap
+        if: steps.tap.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TOKEN: ${{ steps.cask.outputs.token }}
+        run: |
+          set -euo pipefail
+          TAP_REPOSITORY="$GITHUB_REPOSITORY_OWNER/homebrew-tap"
+          CASK_PATH="Casks/$TOKEN.rb"
+          # Replacing a file needs its current blob SHA; none means the cask is new.
+          SHA=$(gh api "repos/$TAP_REPOSITORY/contents/$CASK_PATH" --jq .sha 2>/dev/null || true)
+          PATTERN='^[0-9a-f]{40}$'
+          [[ "$SHA" =~ $PATTERN ]] || SHA=""
+          CONTENT=$(base64 < "dist/$TOKEN.rb" | tr -d '\n')
+          if ! gh api --method PUT "repos/$TAP_REPOSITORY/contents/$CASK_PATH" --silent \
+                 -f message="$TOKEN $VERSION" -f content="$CONTENT" ${SHA:+-f sha="$SHA"}; then
+            echo "::error::Couldn't update $TAP_REPOSITORY. Create that repository and give HOMEBREW_TAP_TOKEN 'Contents: read and write' access to it."
+            exit 1
+          fi
+          echo "Updated $TAP_REPOSITORY/$CASK_PATH to $VERSION"
