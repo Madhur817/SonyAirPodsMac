@@ -93,13 +93,27 @@ final class RFCOMMTransport: NSObject {
     }
 
     deinit {
+        // Not parked: an object being freed can't be kept. The controller
+        // always calls close() first, which parks it during an SDP query.
+        sdpQueryInFlight = false
         close()
     }
 
     /// Stops everything: closes the channel without callbacks, cancels the
     /// timers and frees the write buffers. The transport can't be reused.
     func close() {
+        guard !isClosed else { return }
         isClosed = true
+        // IOBluetooth doesn't retain an SDP query's target and can't cancel
+        // the query: keep this object alive until its answer (or well past
+        // its timeout), so the callback never reaches freed memory. The
+        // callback does nothing on a closed transport.
+        if sdpQueryInFlight {
+            Self.awaitingSDPAnswer.insert(self)
+            DispatchQueue.main.asyncAfter(deadline: .now() + sdpQueryTimeout + Self.sdpAnswerMargin) { [self] in
+                Self.awaitingSDPAnswer.remove(self)
+            }
+        }
         tearDownChannel()
         candidates = []
         candidateIndex = 0
@@ -111,6 +125,10 @@ final class RFCOMMTransport: NSObject {
         reconnectWork = nil
         reconnectAttempt = 0
     }
+
+    /// Closed transports whose SDP query hasn't answered yet (main thread).
+    private static var awaitingSDPAnswer = Set<RFCOMMTransport>()
+    private static let sdpAnswerMargin: TimeInterval = 60
 
     /// A user action: stop waiting for the next automatic try; the driver's
     /// `ensureChannelOpen` (called next) reopens at once.
@@ -200,7 +218,11 @@ final class RFCOMMTransport: NSObject {
 
     /// IOBluetoothDevice async SDP callback (informal protocol).
     @objc func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
-        onMain { [weak self] in self?.handleSDPComplete(device, status: status) }
+        onMain { [weak self] in
+            guard let self = self else { return }
+            Self.awaitingSDPAnswer.remove(self)
+            self.handleSDPComplete(device, status: status)
+        }
     }
 
     private func handleSDPComplete(_ device: IOBluetoothDevice?, status: IOReturn) {
@@ -268,6 +290,12 @@ final class RFCOMMTransport: NSObject {
                                                    delegate: self)
         guard status == kIOReturnSuccess else {
             isOpeningChannel = false
+            // The call may have made a channel object even though it failed:
+            // don't leave this transport as its delegate.
+            if let failed = newChannel, failed !== channel {
+                failed.setDelegate(nil)
+                if failed.isOpen() { failed.close() }
+            }
             channelOpenFailed(status: status)
             return
         }

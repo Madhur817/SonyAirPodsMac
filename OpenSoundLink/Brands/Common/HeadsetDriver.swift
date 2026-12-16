@@ -439,6 +439,8 @@ struct HeadsetDeviceInfo: Equatable {
     var serviceUUIDs: [String] = []
     /// BLE manufacturer-data company identifiers seen in its advertisements.
     var bleCompanyIdentifiers: [UInt16] = []
+    /// The Bluetooth device class is Audio/Video (nil = not known).
+    var isAudioDevice: Bool? = nil
 }
 
 /// Matches a device to a protocol family. SDP UUIDs are the strongest clue
@@ -486,6 +488,11 @@ enum HeadsetBrandDetector {
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
+        // Sony's names before the other brands', as before brand detection:
+        // a renamed Sony without cached SDP records stays Sony.
+        if sonyNameLooksLikeHeadset(device.name, isAudioDevice: device.isAudioDevice == true) {
+            return Match(brand: .sony, evidence: .name)
+        }
         if OPPOProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .oppoFamily, evidence: .name)
         }
@@ -495,18 +502,19 @@ enum HeadsetBrandDetector {
         if NothingProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .nothing, evidence: .name)
         }
-        if sonyNameLooksLikeHeadset(device.name) {
-            return Match(brand: .sony, evidence: .name)
-        }
         return nil
     }
 
-    /// Sony's model names. The second list is the one the app used before
+    /// Sony's model names. The first list is the one the app used before
     /// brand detection (anywhere in the name, so "Anna's WF-C510" matches),
-    /// kept so no Sony headset that connected before is missed now.
-    private static func sonyNameLooksLikeHeadset(_ name: String) -> Bool {
+    /// unconditional so no Sony headset that connected before is missed now.
+    /// The wider prefixes (older MDR- models, other WH- / WF- names) count
+    /// only for an audio device.
+    private static func sonyNameLooksLikeHeadset(_ name: String, isAudioDevice: Bool) -> Bool {
         let upper = name.uppercased()
-        return ["WH-", "WF-", "LINKBUDS", "MDR-"].contains { upper.hasPrefix($0) }
-            || ["WH-1000XM", "WF-1000XM", "WH-CH", "WF-C", "LINKBUDS"].contains { upper.contains($0) }
+        if ["WH-1000XM", "WF-1000XM", "WH-CH", "WF-C", "LINKBUDS"].contains(where: { upper.contains($0) }) {
+            return true
+        }
+        return isAudioDevice && ["WH-", "WF-", "MDR-"].contains { upper.hasPrefix($0) }
     }
 }

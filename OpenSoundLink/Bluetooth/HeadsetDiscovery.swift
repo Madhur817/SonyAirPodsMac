@@ -71,12 +71,14 @@ final class HeadsetDiscovery: NSObject {
 
     /// Which protocol `device` speaks, or nil if it isn't a headset we support.
     static func match(_ device: IOBluetoothDevice) -> HeadsetBrandDetector.Match? {
-        let info = HeadsetDeviceInfo(name: device.name ?? "", serviceUUIDs: cachedServiceUUIDs(of: device))
+        let isAudio = device.deviceClassMajor == audioVideoMajorClass
+        let info = HeadsetDeviceInfo(name: device.name ?? "", serviceUUIDs: cachedServiceUUIDs(of: device),
+                                     isAudioDevice: isAudio)
         guard let match = HeadsetBrandDetector.detect(info), enabledBrands.contains(match.brand) else { return nil }
         if match.brand == .sony { return match }
         // Other brands only for audio devices: a OnePlus phone or an OPPO
         // laptop has the brand's name but no earbuds' control service.
-        guard device.deviceClassMajor == audioVideoMajorClass else { return nil }
+        guard isAudio else { return nil }
         return match
     }
 

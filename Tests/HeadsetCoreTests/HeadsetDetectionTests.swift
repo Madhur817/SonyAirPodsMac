@@ -28,6 +28,28 @@ final class HeadsetDetectionTests: XCTestCase {
         XCTAssertEqual(match, .init(brand: .sony, evidence: .serviceUUID(SonyServiceUUID.mdrV1)))
     }
 
+    func testSonyNamesComeBeforeOtherBrandsNames() {
+        // A renamed Sony without cached SDP records is never handed to
+        // another brand whose name rule also matches.
+        XCTAssertEqual(brand("Ear (WF-C510)"), .sony)
+        XCTAssertEqual(brand("OnePlus WF-C700N"), .sony)
+        XCTAssertEqual(brand("Soundcore WH-CH720N"), .sony)
+    }
+
+    func testWiderSonyPrefixesNeedAnAudioDevice() {
+        func detect(_ name: String, audio: Bool?) -> HeadsetBrand? {
+            HeadsetBrandDetector.detect(HeadsetDeviceInfo(name: name, isAudioDevice: audio))?.brand
+        }
+        XCTAssertNil(detect("MDR-XB950BT", audio: nil))
+        XCTAssertNil(detect("MDR-XB950BT", audio: false))
+        XCTAssertEqual(detect("MDR-XB950BT", audio: true), .sony)
+        XCTAssertEqual(detect("WH-H910N", audio: true), .sony)
+        XCTAssertNil(detect("WH-H910N", audio: false))
+        // The names the app always matched need no device class.
+        XCTAssertEqual(detect("WF-C510", audio: false), .sony)
+        XCTAssertEqual(detect("LinkBuds", audio: nil), .sony)
+    }
+
     func testOtherBrandsNeedEvidence() {
         XCTAssertEqual(brand("Buds", [OPPOProtocol.vendorServiceUUIDs[1]]), .oppoFamily)
         XCTAssertEqual(brand("OnePlus Buds 4"), .oppoFamily)
