@@ -3,9 +3,11 @@
 // Standalone package for the parts of the app that don't need AppKit or
 // IOBluetooth, so they can be tested with `swift test` on any Mac or Linux
 // box: the MDR protocol core (framing, ACK state machine, command payloads,
-// device session) with the scene logic built on it, the updater's
-// version/release logic and the "Move to Applications" decision. The app
-// itself is built from the Xcode project (see project.yml).
+// device session) with the scene logic built on it, the brand-neutral headset
+// model with the OPPO / OnePlus / realme protocol core (not in the app's UI
+// yet; see docs/multi-brand.md), the updater's version/release logic and the
+// "Move to Applications" decision. The app itself is built from the Xcode
+// project (see project.yml).
 //
 import PackageDescription
 
@@ -14,7 +16,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .library(name: "UpdateCore", targets: ["UpdateCore"]),
-        .library(name: "SonyMDRCore", targets: ["SonyMDRCore"])
+        .library(name: "SonyMDRCore", targets: ["SonyMDRCore"]),
+        .library(name: "HeadsetCore", targets: ["HeadsetCore"])
     ],
     targets: [
         .target(
@@ -36,7 +39,7 @@ let package = Package(
             // Combine or IOBluetooth and is built by the app target. Add new
             // top-level items to `exclude`, or SwiftPM warns about them.
             path: "OpenSoundLink",
-            exclude: ["App", "Models", "UI", "Updates", "Utilities", "Assets.xcassets", "Info.plist",
+            exclude: ["App", "Brands", "Models", "UI", "Updates", "Utilities", "Assets.xcassets", "Info.plist",
                       "OpenSoundLink.entitlements", "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift"],
             sources: ["Bluetooth/SonyCommandDefinitions.swift", "Bluetooth/SonyProtocolEngine.swift",
                       "Bluetooth/SonyDeviceSession.swift", "Scenes/SoundScene.swift"]
@@ -45,6 +48,17 @@ let package = Package(
             name: "SonyMDRCoreTests",
             dependencies: ["SonyMDRCore"],
             path: "Tests/OpenSoundLinkTests"
+        ),
+        .target(
+            // Brand-neutral headset types (Brands/Common) and the OPPO /
+            // OnePlus / realme protocol core (Brands/OPPO). Foundation-only.
+            name: "HeadsetCore",
+            path: "OpenSoundLink/Brands"
+        ),
+        .testTarget(
+            name: "HeadsetCoreTests",
+            dependencies: ["HeadsetCore"],
+            path: "Tests/HeadsetCoreTests"
         )
     ]
 )
