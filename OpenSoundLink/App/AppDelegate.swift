@@ -16,10 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let state = SonyHeadphoneState()
     private let updater = UpdateController()
+    private let scenes = SceneStore()
     private lazy var bluetooth = SonyBluetoothManager(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)
-    private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth, updater: updater)
+    private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth, updater: updater,
+                                                       scenes: scenes)
     private var hotkey: HotkeyManager?
 
     private var statusItem: NSStatusItem?
@@ -194,7 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
-            rootView: MenuBarPopoverView(state: state, manager: bluetooth, updater: updater,
+            rootView: MenuBarPopoverView(state: state, manager: bluetooth, updater: updater, scenes: scenes,
                                          onOpenMainWindow: { [weak self] in self?.showMainWindow() },
                                          onOpenUpdates: { [weak self] in self?.showMainWindow(section: .settings) })
         )

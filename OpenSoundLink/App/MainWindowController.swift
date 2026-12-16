@@ -14,13 +14,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let state: SonyHeadphoneState
     private let manager: SonyBluetoothManager
     private let updater: UpdateController
+    private let scenes: SceneStore
     let router = MainWindowRouter()
     private var window: NSWindow?
 
-    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, updater: UpdateController) {
+    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, updater: UpdateController, scenes: SceneStore) {
         self.state = state
         self.manager = manager
         self.updater = updater
+        self.scenes = scenes
         super.init()
     }
 
@@ -48,7 +50,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 920, height: 640)
         window.contentViewController = NSHostingController(
-            rootView: MainWindowView(state: state, router: router, manager: manager, updater: updater)
+            rootView: MainWindowView(state: state, router: router, manager: manager, updater: updater,
+                                     scenes: scenes)
         )
         window.setFrameAutosaveName("MainWindow")
         if !window.setFrameUsingName("MainWindow") { window.center() }

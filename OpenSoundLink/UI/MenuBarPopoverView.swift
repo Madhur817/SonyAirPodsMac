@@ -2,9 +2,9 @@
 //  MenuBarPopoverView.swift
 //  OpenSoundLink
 //
-//  Deliberately minimal: device + battery, sound mode, ambient level and the
-//  three most-used toggles. Everything else is in the main window
-//  ("Settings" at the bottom opens it).
+//  Deliberately minimal: device + battery, sound mode, ambient level, the
+//  three most-used toggles and, once there are any, a row of scene chips.
+//  Everything else is in the main window ("Settings" at the bottom opens it).
 //
 
 import SwiftUI
@@ -14,6 +14,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var state: SonyHeadphoneState
     let manager: SonyBluetoothManager
     @ObservedObject var updater: UpdateController
+    @ObservedObject var scenes: SceneStore
     var onOpenMainWindow: () -> Void = {}
     /// Opens Settings, where the Updates card offers the new version.
     var onOpenUpdates: () -> Void = {}
@@ -40,6 +41,10 @@ struct MenuBarPopoverView: View {
                 if hasQuickSettings {
                     Divider()
                     quickSettings
+                }
+                if !scenes.scenes.isEmpty {
+                    Divider()
+                    sceneChips
                 }
             } else {
                 disconnected
@@ -177,6 +182,32 @@ struct MenuBarPopoverView: View {
             list.append(EqualizerPresetInfo(id: presetID, name: EqualizerPresetInfo.displayName(for: presetID)))
         }
         return list
+    }
+
+    // MARK: Scenes
+
+    /// One tap applies a scene; they're edited in the main window.
+    private var sceneChips: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "theatermasks")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(height: 30) // centred on the first row of chips
+                .accessibilityHidden(true)
+            FlowLayout(spacing: 6) {
+                ForEach(scenes.scenes) { scene in
+                    let canApply = !scene.settingsToApply(for: state.status).isEmpty
+                    ChipButton(title: scene.name, isSelected: scene.isActive(on: state.status)) {
+                        manager.applyScene(scene)
+                    }
+                    .disabled(!canApply)
+                    .opacity(canApply ? 1 : 0.45)
+                    .help(canApply ? scene.summary : "Nothing in this scene applies to these headphones")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Scenes")
     }
 
     // MARK: Disconnected

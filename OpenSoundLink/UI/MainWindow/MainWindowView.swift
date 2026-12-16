@@ -3,20 +3,22 @@
 //  OpenSoundLink
 //
 //  The full app window: a sidebar with the connected device and sections
-//  (My Device, Sound, Voice, Controls, Devices, Settings, Activity, About).
+//  (My Device, Scenes, Sound, Voice, Controls, Devices, Settings, Activity,
+//  About).
 //  The popover stays minimal; everything else lives here.
 //
 
 import SwiftUI
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case device, sound, voice, controls, devices, settings, activity, about
+    case device, scenes, sound, voice, controls, devices, settings, activity, about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .device: return "My Device"
+        case .scenes: return "Scenes"
         case .sound: return "Sound"
         case .voice: return "Voice"
         case .controls: return "Controls"
@@ -30,6 +32,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .device: return "headphones"
+        case .scenes: return "theatermasks"
         case .sound: return "slider.vertical.3"
         case .voice: return "bubble.left.and.bubble.right"
         case .controls: return "hand.tap"
@@ -51,6 +54,7 @@ struct MainWindowView: View {
     @ObservedObject var router: MainWindowRouter
     let manager: SonyBluetoothManager
     let updater: UpdateController
+    let scenes: SceneStore
 
     var body: some View {
         NavigationSplitView {
@@ -109,7 +113,7 @@ struct MainWindowView: View {
     }
 
     private var availableSections: [MainSection] {
-        var sections: [MainSection] = [.device]
+        var sections: [MainSection] = [.device, .scenes]
         guard state.isDeviceConnected else { return sections + [.settings, .activity, .about] }
         let status = state.status
         if state.supportsEqualizer != false || state.supportsDSEE != false || status.connectionPriority != nil {
@@ -134,6 +138,7 @@ struct MainWindowView: View {
     private var detail: some View {
         switch router.selection ?? .device {
         case .device: MyDevicePage(state: state, manager: manager, router: router)
+        case .scenes: ScenesPage(state: state, scenes: scenes, manager: manager)
         case .sound: SoundPage(state: state, manager: manager)
         case .voice: VoicePage(state: state, manager: manager)
         case .controls: ControlsPage(state: state, manager: manager)
