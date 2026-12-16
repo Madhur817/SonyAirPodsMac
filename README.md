@@ -8,6 +8,8 @@ A free, open-source companion for wireless headphones on macOS 13 or later. No a
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
+**Other brands: in progress.** OnePlus, OPPO and realme earbuds come next; [docs/multi-brand.md](docs/multi-brand.md) has the research and the plan.
+
 ## Features
 
 - **Menu bar:** a popover like the AirPods controls in Control Center: the battery of each earbud and the case, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE, Speak-to-Chat, button controls and the paired devices. The icon hides while no headphones are connected (you can turn that off in Settings).
