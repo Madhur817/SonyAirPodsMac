@@ -239,6 +239,18 @@ final class AssetSelectionTests: XCTestCase {
     func testNamesAssetsLikeTheReleaseWorkflow() {
         XCTAssertEqual(ReleaseAssetNaming.archiveName(appName: "OpenSoundLink", version: "1.2.0"), "OpenSoundLink-1.2.0.zip")
         XCTAssertEqual(ReleaseAssetNaming.checksumName(archiveName: "OpenSoundLink-1.2.0.zip"), "OpenSoundLink-1.2.0.zip.sha256")
+        XCTAssertEqual(ReleaseAssetNaming.diskImageName(appName: "OpenSoundLink", version: "1.2.0"), "OpenSoundLink-1.2.0.dmg")
+    }
+
+    func testIgnoresTheDiskImage() {
+        // Releases carry a .dmg for people next to the updater's zip.
+        let release = makeRelease(tag: "v1.2.0", assets: ["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.dmg.sha256",
+                                                          "OpenSoundLink-1.2.0.zip", "OpenSoundLink-1.2.0.zip.sha256"])
+        let archive = release.appArchive(appName: testAppName)
+        XCTAssertEqual(archive?.name, "OpenSoundLink-1.2.0.zip")
+        XCTAssertEqual(archive.flatMap(release.checksumAsset(for:))?.name, "OpenSoundLink-1.2.0.zip.sha256")
+        // Without a zip there's nothing to install.
+        XCTAssertNil(archiveName(["OpenSoundLink-1.2.0.dmg", "OpenSoundLink-1.2.0.dmg.sha256"]))
     }
 
     func testPrefersTheVersionedZip() {

@@ -141,6 +141,12 @@ enum ReleaseAssetNaming {
         "\(appName)-\(version).zip"
     }
 
+    /// `<appName>-<version>.dmg`, e.g. `OpenSoundLink-1.2.0.dmg`: the disk
+    /// image people download by hand. The updater keeps using the zip.
+    static func diskImageName(appName: String, version: String) -> String {
+        "\(appName)-\(version).dmg"
+    }
+
     /// `<archive>.sha256`, holding `shasum -a 256 <archive>` output.
     static func checksumName(archiveName: String) -> String {
         "\(archiveName).sha256"
