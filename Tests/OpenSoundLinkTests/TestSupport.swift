@@ -84,6 +84,17 @@ final class FakeSonyHeadset: SonyTransport {
         var generalSettings: [UInt8: String] = [:]
         var modelName = "Fake Headset"
         var firmware = "1.2.3"
+        /// v1 NC Optimizer (function 0x81).
+        var hasNCOptimizer = false
+        /// Play status, media keys and volume (v1 0xA1, v2 0xA1).
+        var hasPlayback = false
+        /// v2 Background Music inquired type (0x03 or 0x09), nil = none.
+        var backgroundMusicType: UInt8?
+        var hasCinema = false
+        /// v2 T2 Safe Listening function (0x50…0x53), nil = none.
+        var safeListeningFunction: UInt8?
+        /// v2 T2 wearing status checker (0xF0).
+        var hasWearingStatus = false
     }
 
     var model: Model
@@ -117,6 +128,22 @@ final class FakeSonyHeadset: SonyTransport {
     var generalSettingValues: [UInt8: Bool] = [:]
     var pairingMode = false
     private(set) var poweredOff = false
+    var adaptiveAmbient = false
+    var adaptiveSensitivity: AdaptiveSensitivity = .standard
+    var optimizerPhase: NCOptimizerPhase = .idle
+    var optimizerPressure: UInt8 = 0x08
+    var playback: PlaybackState = .paused
+    var volume: UInt8 = 12
+    var backgroundMusicOn = false
+    var backgroundMusicRoom: BGMRoomSize = .middle
+    var cinemaOn = false
+    /// Whether each listening mode may be switched on now.
+    var backgroundMusicAvailable = true
+    var cinemaAvailable = true
+    var soundPressure: UInt8 = 0xFF
+    var wearing: WearingStatus = .worn
+    /// Listening-mode status queries the headset ignores.
+    var answersListeningStatus = true
 
     /// The function list this model reports in its `07` reply.
     var functionList: [UInt8] {
@@ -133,6 +160,8 @@ final class FakeSonyHeadset: SonyTransport {
             if model.hasAutoPowerOff { f.append(0xF4) }
             if model.hasAutoPause { f.append(0xF3) }
             if model.hasPowerOff { f.append(0x21) }
+            if model.hasNCOptimizer { f.append(0x81) }
+            if model.hasPlayback { f.append(0xA1) }
         } else {
             if model.isEarbuds {
                 f.append(model.dualBatteryCode == 0x01 ? 0x21 : 0x29)
@@ -142,6 +171,7 @@ final class FakeSonyHeadset: SonyTransport {
             }
             switch model.ancLayout {
             case .v2AmbientOnly: f.append(0x67)
+            case .v2NoiseAdaptive: f.append(0x6D)
             default: f.append(0x6B)
             }
             if model.answersFeatureQueries { f += [0xE2, 0xFC, 0x50] }
@@ -149,6 +179,10 @@ final class FakeSonyHeadset: SonyTransport {
             if model.hasAutoPowerOff { f.append(0x24) }
             if model.hasAutoPause { f.append(0xF1) }
             if model.hasPowerOff { f.append(0x23) }
+            if model.hasPlayback { f.append(0xA1) }
+            if model.backgroundMusicType != nil || model.hasCinema { f.append(0xE6) }
+            if let type = model.backgroundMusicType { f.append(type == 0x09 ? 0xEB : 0xE4) }
+            if model.hasCinema { f.append(0xE5) }
         }
         if model.hasConnectionPriority { f.append(0xE1) }
         f += model.generalSettings.keys.sorted()
@@ -163,6 +197,8 @@ final class FakeSonyHeadset: SonyTransport {
         default: break
         }
         if model.hasVoiceGuidance { f += [0x40, 0x42] }
+        if let safe = model.safeListeningFunction { f.append(safe) }
+        if model.hasWearingStatus { f.append(0xF0) }
         return f
     }
 
@@ -260,6 +296,11 @@ final class FakeSonyHeadset: SonyTransport {
         case 0x46 where model.hasVoiceGuidance:
             if p[1] == 0x20 { return [[0x47, 0x20, UInt8(bitPattern: voiceGuidanceVolume)]] }
             return v1 ? [[0x47, 0x01, 0x01, voiceGuidance ? 1 : 0]] : [[0x47, 0x01, voiceGuidance ? 0 : 1]]
+        case 0x5A where !v1 && model.safeListeningFunction != nil:
+            guard let safe = model.safeListeningFunction, p[1] == safe - 0x50 else { return [] }
+            return [[0x5B, p[1], soundPressure, 0x00]]
+        case 0xF2 where !v1 && model.hasWearingStatus && p[1] == 0x00:
+            return [[0xF3, 0x00, wearing.rawValue]]
         case 0x48 where model.hasVoiceGuidance:
             if p[1] == 0x20, p.count >= 3 {
                 voiceGuidanceVolume = Int8(bitPattern: p[2])
@@ -342,6 +383,55 @@ final class FakeSonyHeadset: SonyTransport {
         case MDRPayload.initRequest:
             guard model.answersInit else { return [] }
             return v1 ? [[0x01, 0x00, 0x40, 0x10]] : [[0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]]
+
+        case MDRPayload.optimizerGetStatus where v1 && model.hasNCOptimizer && p[1] == 0x01:
+            return [[MDRPayload.optimizerRetStatus, 0x01, 0x00, optimizerPhase.rawValue]]
+        case MDRPayload.optimizerGetParam where v1 && model.hasNCOptimizer && p[1] == 0x01:
+            return [optimizerResult(MDRPayload.optimizerRetParam)]
+        case MDRPayload.optimizerSetStatus where v1 && model.hasNCOptimizer && p.count == 4:
+            // A real headset steps through the phases over ~30 s.
+            optimizerPhase = p[3] == 0x01 ? .finished : .idle
+            if p[3] == 0x01 { optimizerPressure = 0x09 }
+            return p[3] == 0x01
+                ? [[MDRPayload.optimizerNotifyStatus, 0x01, 0x00, NCOptimizerPhase.measuringWearing.rawValue],
+                   [MDRPayload.optimizerNotifyStatus, 0x01, 0x00, NCOptimizerPhase.finished.rawValue]]
+                : [[MDRPayload.optimizerNotifyStatus, 0x01, 0x00, NCOptimizerPhase.idle.rawValue]]
+
+        case MDRPayload.playGetStatus where model.hasPlayback && p[1] == 0x01:
+            return [playbackState(MDRPayload.playRetStatus)]
+        case MDRPayload.playSetStatus where model.hasPlayback && p.count == 4:
+            switch p[3] {
+            case 0x07: playback = .playing
+            case 0x01: playback = .paused
+            default: return []
+            }
+            return [playbackState(MDRPayload.playNotifyStatus)]
+        case MDRPayload.playGetParam where model.hasPlayback:
+            guard p == (v1 ? [0xA6, 0x01, 0x20] : [0xA6, 0x20]) else { return [] }
+            return [volumeState(MDRPayload.playRetParam)]
+        case MDRPayload.playSetParam where model.hasPlayback:
+            guard p.count == (v1 ? 4 : 3), p[v1 ? 2 : 1] == 0x20 else { return [] }
+            volume = p.last ?? volume
+            return [volumeState(MDRPayload.playNotifyParam)]
+
+        case MDRPayload.audioGetStatus where !v1:
+            guard answersListeningStatus, let available = listeningAvailable(type: p[1]) else { return [] }
+            return [[MDRPayload.audioRetStatus, p[1], available ? 0x00 : 0x01] + (p[1] == 0x09 ? [0x00] : [])]
+        case MDRPayload.upscalingGet where !v1 && listeningAvailable(type: p[1]) != nil:
+            return [listeningState(MDRPayload.upscalingReply, type: p[1])]
+        case MDRPayload.upscalingSet where !v1 && listeningAvailable(type: p[1]) != nil:
+            let on = p[2] == 0x00
+            if p[1] == 0x04 {
+                guard p.count == 3 else { return [] }
+                if on && !cinemaAvailable { return [] }
+                cinemaOn = on
+            } else {
+                guard p.count == 4, let room = BGMRoomSize(rawValue: p[3]) else { return [] }
+                if on && !backgroundMusicAvailable { return [] }
+                backgroundMusicOn = on
+                backgroundMusicRoom = room
+            }
+            return [listeningState(MDRPayload.upscalingNotify, type: p[1])]
 
         case 0x06:
             guard model.answersFunctionList else { return [] }
@@ -452,11 +542,25 @@ final class FakeSonyHeadset: SonyTransport {
             case .v1: return p[1] == 0x02 ? [ancState(MDRPayload.ancReply)] : []
             case .v2(let subcode, _): return p[1] == subcode ? [ancState(MDRPayload.ancReply)] : []
             case .v2AmbientOnly(let subcode): return p[1] == subcode ? [ancState(MDRPayload.ancReply)] : []
+            case .v2NoiseAdaptive: return p[1] == 0x19 ? [ancState(MDRPayload.ancReply)] : []
             }
 
         case MDRPayload.ancSet:
             var asNotify = p
             asNotify[0] = MDRPayload.ancNotify
+            if case let .noiseAdaptiveSoundMode(mode, voice, level, adaptive, sensitivity)? =
+                SonyPayloadDecoder.decode(asNotify, version: model.version) {
+                guard model.ancLayout == .v2NoiseAdaptive else {
+                    rejectedANCSets.append(p)
+                    return []
+                }
+                soundMode = mode
+                focusOnVoice = voice
+                if mode == .ambientSound { ambientLevel = level }
+                adaptiveAmbient = adaptive
+                adaptiveSensitivity = sensitivity
+                return [ancState(MDRPayload.ancNotify)]
+            }
             guard case let .soundMode(mode, voice, level, layout)? =
                     SonyPayloadDecoder.decode(asNotify, version: model.version),
                   layout == model.ancLayout else {
@@ -543,10 +647,34 @@ final class FakeSonyHeadset: SonyTransport {
         [code, 0x03, 0x01, model.ambientButtonVariant, 0x01, 0x00, ambientButtonCycle.rawValue]
     }
 
+    private func optimizerResult(_ code: UInt8) -> [UInt8] {
+        [code, 0x01, 0x01, 0x01, 0x01, optimizerPressure]
+    }
+
+    private func playbackState(_ code: UInt8) -> [UInt8] {
+        model.version == .v1 ? [code, 0x01, 0x00, playback.rawValue] : [code, 0x01, 0x00, playback.rawValue, 0x00]
+    }
+
+    private func volumeState(_ code: UInt8) -> [UInt8] {
+        model.version == .v1 ? [code, 0x01, 0x20, volume] : [code, 0x20, volume]
+    }
+
+    /// nil = this model doesn't have the listening mode of that type.
+    private func listeningAvailable(type: UInt8) -> Bool? {
+        if type == 0x04 { return model.hasCinema ? cinemaAvailable : nil }
+        return type == model.backgroundMusicType ? backgroundMusicAvailable : nil
+    }
+
+    private func listeningState(_ code: UInt8, type: UInt8) -> [UInt8] {
+        type == 0x04 ? [code, 0x04, cinemaOn ? 0x00 : 0x01]
+                     : [code, type, backgroundMusicOn ? 0x00 : 0x01, backgroundMusicRoom.rawValue]
+    }
+
     /// Current ANC state in this model's layout.
     private func ancState(_ code: UInt8) -> [UInt8] {
         var bytes = SonyCommand.setSoundMode(soundMode, focusOnVoice: focusOnVoice,
-                                             ambientLevel: ambientLevel, layout: model.ancLayout)
+                                             ambientLevel: ambientLevel, layout: model.ancLayout,
+                                             adaptive: adaptiveAmbient, adaptiveSensitivity: adaptiveSensitivity)
         bytes[0] = code
         if case .v1 = model.ancLayout { bytes[2] = soundMode == .off ? 0x00 : 0x01 }
         return bytes
