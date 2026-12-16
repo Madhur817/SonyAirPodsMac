@@ -406,6 +406,12 @@ struct SettingsPage: View {
                                  ? "Turns Ambient Sound on or off from any app"
                                  : "Steps through the sound modes from any app")
                 }
+                LabeledContent {
+                    Text("⌃⌥⌘S")
+                        .foregroundStyle(.secondary)
+                } label: {
+                    RowLabel("Scene Shortcut", detail: "Steps through your saved scenes from any app")
+                }
             }
             Section("General") {
                 Toggle("Open at Login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))

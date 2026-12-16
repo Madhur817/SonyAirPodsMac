@@ -21,9 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var bluetooth = SonyBluetoothManager(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)
+    private lazy var automation = AutomationController(state: state, manager: bluetooth, scenes: scenes)
     private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth, updater: updater,
-                                                       scenes: scenes)
+                                                       scenes: scenes, automation: automation)
     private var hotkey: HotkeyManager?
+    private var sceneHotkey: HotkeyManager?
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -36,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         migrateLegacySettings()
+        // The URL scheme (opensoundlink://…), also when a URL launches the app.
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass),
+                                                     andEventID: AEEventID(kAEGetURL))
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,7 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpPopover()
         observeState()
 
+        automation.start()
         bluetooth.onDeviceReady = { [weak self] in
+            // Connect rules first; they show no HUD of their own.
+            self?.automation.headsetReady()
             guard let self = self, !self.popover.isShown else { return }
             // The window already shows it.
             if self.mainWindow.isVisible && NSApp.isActive { return }
@@ -75,6 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if hotkey?.register() == false {
             NSLog("[%@] ⌥⌘A is already taken by another app", AppInfo.name)
+        }
+        sceneHotkey = HotkeyManager(keyCode: UInt32(kVK_ANSI_S),
+                                    modifiers: UInt32(controlKey | optionKey | cmdKey)) { [weak self] in
+            self?.cycleScene()
+        }
+        if sceneHotkey?.register() == false {
+            NSLog("[%@] ⌃⌥⌘S is already taken by another app", AppInfo.name)
         }
 
         // The first automatic check runs about 15 s after launch, then daily.
@@ -151,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if quittingAfterMove { return }
         hotkey?.unregister()
+        sceneHotkey?.unregister()
         audioMonitor.stop()
         bluetooth.stop()
     }
@@ -256,6 +273,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         hud.show(reason: .modeChanged)
+    }
+
+    /// ⌃⌥⌘S: the next saved scene.
+    private func cycleScene() {
+        guard let scene = automation.cycleScene() else {
+            NSSound.beep()
+            return
+        }
+        if !popover.isShown { hud.show(reason: .sceneApplied(scene.name)) }
+    }
+
+    // MARK: URL scheme
+
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let url = URL(string: text) else { return }
+        // A URL that launched the app arrives before the headset is attached.
+        Task { @MainActor [weak self] in
+            guard let self = self, !self.quittingAfterMove else { return }
+            _ = await self.automation.waitForHeadset(timeout: 5)
+            self.automation.handle(url: url)
+        }
     }
 }
 

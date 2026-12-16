@@ -3,7 +3,7 @@
 // Standalone package for the parts of the app that don't need AppKit or
 // IOBluetooth, so they can be tested with `swift test` on any Mac or Linux
 // box: the MDR protocol core (framing, ACK state machine, command payloads,
-// device session) with the scene logic built on it, the updater's
+// device session) with the scene logic and scene automation built on it, the updater's
 // version/release logic and the "Move to Applications" decision. The app
 // itself is built from the Xcode project (see project.yml).
 //
@@ -37,9 +37,12 @@ let package = Package(
             // top-level items to `exclude`, or SwiftPM warns about them.
             path: "OpenSoundLink",
             exclude: ["App", "Models", "UI", "Updates", "Utilities", "Assets.xcassets", "Info.plist",
-                      "OpenSoundLink.entitlements", "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift"],
+                      "OpenSoundLink.entitlements", "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift",
+                      "Automation/AutomationController.swift", "Automation/ShortcutsActions.swift",
+                      "Automation/SceneRulesSection.swift"],
             sources: ["Bluetooth/SonyCommandDefinitions.swift", "Bluetooth/SonyProtocolEngine.swift",
-                      "Bluetooth/SonyDeviceSession.swift", "Scenes/SoundScene.swift"]
+                      "Bluetooth/SonyDeviceSession.swift", "Scenes/SoundScene.swift",
+                      "Automation/SceneAutomation.swift", "Automation/AutomationURL.swift"]
         ),
         .testTarget(
             name: "SonyMDRCoreTests",

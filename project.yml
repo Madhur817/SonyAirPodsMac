@@ -26,10 +26,12 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: Carbon.framework
       - sdk: ServiceManagement.framework
+      - sdk: AppIntents.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.madhurkalia.OpenSoundLink
         PRODUCT_NAME: OpenSoundLink
+        # Info.plist registers the URL scheme as $(PRODUCT_NAME:lower).
         INFOPLIST_FILE: OpenSoundLink/Info.plist
         CODE_SIGN_ENTITLEMENTS: OpenSoundLink/OpenSoundLink.entitlements
         CODE_SIGN_STYLE: Automatic
