@@ -78,7 +78,7 @@ OpenSoundLink/
 │                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
+Tests/OpenSoundLinkTests/   protocol, session and scene tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template, filled in by the Release workflow
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets

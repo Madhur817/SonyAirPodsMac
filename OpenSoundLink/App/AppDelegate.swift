@@ -16,7 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let state = SonyHeadphoneState()
     private let updater = UpdateController()
-    private let scenes = SceneStore()
+    /// Lazy: loaded after migrateLegacySettings() has copied older builds' settings.
+    private lazy var scenes = SceneStore()
     private lazy var bluetooth = SonyBluetoothManager(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)

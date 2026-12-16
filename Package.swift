@@ -36,8 +36,8 @@ let package = Package(
             // Combine or IOBluetooth and is built by the app target. Add new
             // top-level items to `exclude`, or SwiftPM warns about them.
             path: "OpenSoundLink",
-            exclude: ["App", "Models", "UI", "Updates", "Utilities", "Info.plist", "OpenSoundLink.entitlements",
-                      "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift"],
+            exclude: ["App", "Models", "UI", "Updates", "Utilities", "Assets.xcassets", "Info.plist",
+                      "OpenSoundLink.entitlements", "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift"],
             sources: ["Bluetooth/SonyCommandDefinitions.swift", "Bluetooth/SonyProtocolEngine.swift",
                       "Bluetooth/SonyDeviceSession.swift", "Scenes/SoundScene.swift"]
         ),
