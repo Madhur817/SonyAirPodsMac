@@ -12,13 +12,15 @@
 
 import Foundation
 import os
+import Combine
 
-final class DiagnosticLog {
+final class DiagnosticLog: ObservableObject {
     static let shared = DiagnosticLog()
 
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "SonyAirPodsMac", category: "MDR")
     private let capacity = 400
-    private var lines: [String] = []
+    /// Recent lines, oldest first. Published for the Activity page.
+    @Published private(set) var lines: [String] = []
     private let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"

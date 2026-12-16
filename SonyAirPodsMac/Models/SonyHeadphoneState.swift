@@ -86,6 +86,18 @@ final class SonyHeadphoneState: ObservableObject {
 
     @Published var lastError: String?
 
+    // MARK: Full status
+
+    /// Everything the session knows, for the main window's settings pages
+    /// (model, firmware, codec, EQ bands, device settings…).
+    @Published var status = SonyDeviceStatus()
+
+    /// Model name from the headset, or the Bluetooth name.
+    var displayName: String {
+        if let model = status.modelName, !model.isEmpty { return model }
+        return deviceName.isEmpty ? "Sony Headphones" : deviceName
+    }
+
     // MARK: Derived
 
     /// A single number for the menu bar / HUD ring: the headset battery, or
@@ -141,6 +153,7 @@ final class SonyHeadphoneState: ObservableObject {
         set(\.isChangingConnection, status.isChangingConnection)
         set(\.connectionError, status.connectionError)
         set(\.lastError, status.lastError)
+        set(\.status, status)
     }
 
     func resetForNewDevice(name: String, address: String) {
@@ -164,6 +177,8 @@ final class SonyHeadphoneState: ObservableObject {
         isHandshakeComplete = false
         isRFCOMMChannelOpen = false
         lastError = nil
+        status = SonyDeviceStatus()
+        status.form = deviceForm
     }
 
     func markDisconnected() {

@@ -206,13 +206,31 @@ final class SonyDeviceSession {
         var pinCooldown: TimeInterval = 5.0
         /// Stop showing "Connecting…" if the transport never reports back.
         var openTimeout: TimeInterval = 60.0
+        /// Pause between the channel opening and Init. Some headsets (e.g.
+        /// WH-1000XM4) ignore a frame sent the instant the channel opens,
+        /// which costs a full ACK timeout. 0 = send at once.
+        var settleDelay: TimeInterval = 0
+        /// Re-read the battery this often while connected; this also keeps
+        /// the control channel from idling. 0 = never.
+        var refreshInterval: TimeInterval = 0
+
+        /// What the app uses on real hardware.
+        static var live: Timing {
+            var timing = Timing()
+            timing.settleDelay = 0.35
+            timing.refreshInterval = 60
+            return timing
+        }
     }
 
     // MARK: Outputs
 
     /// Called after every change to `status`.
     var onStatusChange: ((SonyDeviceStatus) -> Void)?
-    /// Called once: first battery reading in, or `readyTimeout` elapsed.
+    /// Called once per session (one per Bluetooth connection), when the
+    /// handshake is done and the battery and sound mode are known, or
+    /// `readyTimeout` after the handshake. Never before the channel is open,
+    /// and not again when the channel silently reopens.
     var onReady: (() -> Void)?
     /// Human-readable trace lines for diagnostics.
     var log: ((String) -> Void)?
@@ -250,6 +268,8 @@ final class SonyDeviceSession {
     private var unacknowledgedSoundModeSets = 0
 
     private var handshakeTimer: MDRCancellable?
+    private var settleTimer: MDRCancellable?
+    private var refreshTimer: MDRCancellable?
     private var layoutTimer: MDRCancellable?
     private var peripheralTimer: MDRCancellable?
     /// Byte for "sound mode" in button assignments (0x00, or 0x35 on models
@@ -306,7 +326,10 @@ final class SonyDeviceSession {
             self.trace("TX \(Self.hex(bytes))\(ok ? "" : "  (write failed)")")
             return ok
         }
-        engine.onFrame = { [weak self] frame in self?.handle(frame) }
+        engine.onFrame = { [weak self] frame in
+            self?.handle(frame)
+            self?.checkReady()
+        }
         engine.onFramingError = { [weak self] error in self?.trace("dropped malformed frame: \(error)") }
         engine.onCommandAcknowledged = { [weak self] payload in self?.commandFinished(payload) }
         engine.onCommandDropped = { [weak self] payload in
@@ -314,9 +337,6 @@ final class SonyDeviceSession {
             self?.commandFinished(payload)
         }
 
-        readyTimer = scheduler.schedule(after: timing.readyTimeout) { [weak self] in
-            self?.announceReady()
-        }
     }
 
     deinit {
@@ -331,11 +351,25 @@ final class SonyDeviceSession {
         openWatchdog?.cancel()
         status.isChannelOpen = true
         status.isConnecting = true
-        trace("channel open; sending Init")
         engine.reset()
         unacknowledgedSoundModeSets = 0
-        engine.send(SonyCommand.initRequest())
+        settleTimer?.cancel()
+        settleTimer = nil
+        if timing.settleDelay > 0 {
+            trace("channel open; sending Init in \(Int(timing.settleDelay * 1000)) ms")
+            settleTimer = scheduler.schedule(after: timing.settleDelay) { [weak self] in
+                guard let self = self, self.status.isChannelOpen, !self.status.isHandshakeComplete else { return }
+                self.settleTimer = nil
+                self.sendInit()
+            }
+        } else {
+            trace("channel open; sending Init")
+            sendInit()
+        }
+    }
 
+    private func sendInit() {
+        engine.send(SonyCommand.initRequest())
         handshakeTimer?.cancel()
         handshakeTimer = scheduler.schedule(after: timing.handshakeTimeout) { [weak self] in
             guard let self = self, !self.status.isHandshakeComplete else { return }
@@ -361,6 +395,10 @@ final class SonyDeviceSession {
         isOpening = false
         handshakeTimer?.cancel()
         handshakeTimer = nil
+        settleTimer?.cancel()
+        settleTimer = nil
+        refreshTimer?.cancel()
+        refreshTimer = nil
         featureProbeTimer?.cancel()
         featureProbeTimer = nil
         peripheralTimer?.cancel()
@@ -712,6 +750,14 @@ final class SonyDeviceSession {
         status.isHandshakeComplete = true
         status.isConnecting = false
         status.lastError = nil
+        if !hasAnnouncedReady, readyTimer == nil {
+            // Announce at the latest this long after the handshake, even if
+            // the battery or sound mode never arrives.
+            readyTimer = scheduler.schedule(after: timing.readyTimeout) { [weak self] in
+                guard let self = self, self.status.isHandshakeComplete, self.status.isChannelOpen else { return }
+                self.announceReady()
+            }
+        }
 
         guard discoveryDone else {
             startDiscovery(version: version)
@@ -835,6 +881,21 @@ final class SonyDeviceSession {
         let hasRefresh = queued.contains { $0.coalescingKey == SonyIntent.refreshStatus.coalescingKey }
         if !hasRefresh { sendStatusQueries(version: version) }
         for intent in queued { send(intent, version: version) }
+        scheduleRefresh()
+    }
+
+    /// Keeps the battery fresh and the control channel busy enough that the
+    /// headset doesn't drop it while idle.
+    private func scheduleRefresh() {
+        refreshTimer?.cancel()
+        refreshTimer = nil
+        guard timing.refreshInterval > 0 else { return }
+        refreshTimer = scheduler.schedule(after: timing.refreshInterval) { [weak self] in
+            guard let self = self, self.status.isHandshakeComplete, self.transport?.isOpen == true,
+                  let version = self.status.protocolVersion else { return }
+            self.sendBatteryQueries(version: version)
+            self.scheduleRefresh()
+        }
     }
 
     private func sendStatusQueries(version: SonyProtocolVersion) {
@@ -991,6 +1052,16 @@ final class SonyDeviceSession {
                 self.status = updated
             }
         }
+    }
+
+    /// The connection HUD waits for a complete picture: handshake done, a
+    /// battery reading, and the sound mode (on models that have one).
+    private func checkReady() {
+        guard !hasAnnouncedReady, status.isHandshakeComplete, status.isChannelOpen else { return }
+        let hasBattery = status.battery != nil || status.leftBattery != nil
+            || status.rightBattery != nil || status.caseBattery != nil
+        let modeKnown = status.soundControl == .none || ancLayout != nil
+        if hasBattery && modeKnown { announceReady() }
     }
 
     private func announceReady() {
@@ -1267,7 +1338,6 @@ final class SonyDeviceSession {
             confirmEarbuds()
             status.caseBattery = BatteryReading(level: level, isCharging: charging)
         }
-        announceReady()
     }
 
     private func confirmEarbuds() {
@@ -1287,6 +1357,8 @@ final class SonyDeviceSession {
         peripheralTimer?.cancel()
         discoveryTimer?.cancel()
         openWatchdog?.cancel()
+        settleTimer?.cancel()
+        refreshTimer?.cancel()
     }
 
     private func trace(_ message: String) {

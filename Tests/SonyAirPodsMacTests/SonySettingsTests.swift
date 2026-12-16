@@ -337,4 +337,81 @@ final class SonySettingsTests: XCTestCase {
         XCTAssertFalse(session.status.isConnecting)
         XCTAssertNil(session.status.lastError)
     }
+
+    // MARK: Connection timing and readiness
+
+    private func makeSession(model: FakeSonyHeadset.Model, timing: SonyDeviceSession.Timing) {
+        scheduler = ManualScheduler()
+        headset = FakeSonyHeadset(model: model)
+        session = SonyDeviceSession(deviceName: "WF-C510", transport: headset,
+                                    scheduler: scheduler, timing: timing)
+        session.log = { [unowned self] in trace.append($0) }
+        headset.session = session
+    }
+
+    func testReadyNeverFiresWhileTheChannelIsClosed() {
+        makeSession(model: Self.v2, timing: SonyDeviceSession.Timing())
+        var readyCount = 0
+        session.onReady = { readyCount += 1 }
+        session.refreshStatus()            // open requested, never completed
+        scheduler.fireAll()
+        scheduler.fireAll()
+        XCTAssertEqual(readyCount, 0, "the HUD must not announce a connection that never opened")
+    }
+
+    func testReadyFiresOnceAfterBatteryAndSoundMode() {
+        makeSession(model: Self.v2, timing: SonyDeviceSession.Timing())
+        var readyCount = 0
+        var batteryAtReady: BatteryReading?
+        session.onReady = { [unowned self] in
+            readyCount += 1
+            batteryAtReady = session.status.battery
+        }
+        session.refreshStatus()
+        headset.run()
+        scheduler.fireAll()
+        headset.run()
+        XCTAssertEqual(readyCount, 1)
+        XCTAssertNotNil(batteryAtReady, "announced before the battery was known")
+
+        // Sony closes the channel; the silent reopen must not announce again.
+        headset.closeChannel()
+        session.refreshStatus()
+        headset.run()
+        scheduler.fireAll()
+        headset.run()
+        XCTAssertEqual(readyCount, 1)
+    }
+
+    func testSettleDelayHoldsInitBack() {
+        var timing = SonyDeviceSession.Timing()
+        timing.settleDelay = 0.35
+        makeSession(model: Self.v2, timing: timing)
+        session.refreshStatus()
+        headset.run()                      // channel opens
+        XCTAssertTrue(headset.isOpen)
+        XCTAssertTrue(headset.commands.isEmpty, "Init went out before the settle delay")
+        scheduler.fireAll()                // settle elapsed
+        headset.run()
+        XCTAssertEqual(headset.commands.first, SonyCommand.initRequest())
+        XCTAssertTrue(session.status.isHandshakeComplete)
+    }
+
+    func testRefreshRereadsBatteryWhileConnected() {
+        var timing = SonyDeviceSession.Timing()
+        timing.refreshInterval = 60
+        makeSession(model: Self.v2, timing: timing)
+        session.refreshStatus()
+        headset.run()
+        scheduler.fireAll()
+        headset.run()
+        let batteryQueries = { [unowned self] in
+            headset.commands.filter { $0.first == SonyCommand.batteryRequest(type: 0x00, version: .v2).first }.count
+        }
+        let before = batteryQueries()
+        XCTAssertGreaterThan(before, 0)
+        scheduler.fireAll()                // refresh interval elapsed
+        headset.run()
+        XCTAssertGreaterThan(batteryQueries(), before)
+    }
 }

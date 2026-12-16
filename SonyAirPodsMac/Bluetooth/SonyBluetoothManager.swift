@@ -7,9 +7,13 @@
 //  protocol logic lives there, testable without Bluetooth). Mirrors the
 //  session's status into SonyHeadphoneState for the UI.
 //
-//  Threading: IOBluetooth delivers connect notifications and RFCOMM delegate
-//  callbacks on the main run loop, so this class is used only from the main
-//  thread.
+//  Threading: this class is used from the main thread. IOBluetooth can deliver
+//  delegate callbacks on its own queue, so every callback hops to main first.
+//
+//  Connection policy (as in Open Sound Connect): keep the control channel
+//  open while the headset is connected. When it drops or fails to open,
+//  reconnect on our own with growing delays (1, 2, 4, 8, 15, 30 s) instead of
+//  waiting for the user to click something.
 //
 
 import Foundation
@@ -41,20 +45,29 @@ final class SonyBluetoothManager: NSObject {
         let versionHint: SonyProtocolVersion
     }
 
-    private let maxOpenAttempts = 3
     private var candidates: [ChannelCandidate] = []
     private var candidateIndex = 0
-    private var openAttempts = 0
     private var sdpQueryInFlight = false
     /// An RFCOMM open is in flight. IOBluetooth may report its completion
     /// before `openRFCOMMChannelAsync` returns, i.e. before `channel` is set.
     private var isOpeningChannel = false
     private var openTimeout: DispatchWorkItem?
     private var sdpTimeout: DispatchWorkItem?
-    private let channelOpenTimeout: TimeInterval = 15
+    private let channelOpenTimeout: TimeInterval = 12
     private let openPollInterval: TimeInterval = 0.5
     private var openStartedAt: Date?
-    private let sdpQueryTimeout: TimeInterval = 10
+    private let sdpQueryTimeout: TimeInterval = 12
+    /// When the current channel opened (to tell a flapping channel from one
+    /// that was simply idle for a long time).
+    private var channelOpenedAt: Date?
+
+    // Automatic reconnection while the headset stays connected.
+    private let reconnectDelays: [TimeInterval] = [1, 2, 4, 8, 15, 30]
+    private var reconnectAttempt = 0
+    private var reconnectWork: DispatchWorkItem?
+
+    /// Buffers handed to `writeAsync`, freed when the write completes.
+    private var pendingWrites: [UnsafeMutableRawPointer: Int] = [:]
 
     // MARK: Init
 
@@ -90,6 +103,9 @@ final class SonyBluetoothManager: NSObject {
     /// Opens the control channel if Sony closed it while idle. Call when the
     /// popover opens or before any user-triggered command.
     func ensureControlChannel() {
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectAttempt = 0
         session?.ensureChannelOpen()
     }
 
@@ -110,6 +126,32 @@ final class SonyBluetoothManager: NSObject {
     func setDSEE(_ enabled: Bool) { session?.setDSEE(enabled) }
     func setSpeakToChat(_ enabled: Bool) { session?.setSpeakToChat(enabled) }
     func setEqualizer(_ preset: SonyEQPreset) { session?.setEqualizer(preset) }
+
+    func setEqualizerPreset(id: UInt8) { session?.setEqualizerPreset(id: id) }
+    func setEqualizerBands(_ bands: [Int], clearBass: Int?) { session?.setEqualizerBands(bands, clearBass: clearBass) }
+    func setConnectionPriority(_ value: ConnectionPriority) { session?.setConnectionPriority(value) }
+    func setSpeakToChatOptions(_ options: SpeakToChatOptions) { session?.setSpeakToChatOptions(options) }
+
+    // Device settings
+    func setAutoPowerOff(_ id: UInt8) { session?.setAutoPowerOff(id) }
+    func setAutoPause(_ enabled: Bool) { session?.setAutoPause(enabled) }
+    func setVoiceGuidance(_ enabled: Bool) { session?.setVoiceGuidance(enabled) }
+    func setVoiceGuidanceVolume(_ value: Int) { session?.setVoiceGuidanceVolume(value) }
+    func setGeneralSetting(slot: UInt8, value: Bool) { session?.setGeneralSetting(slot: slot, value: value) }
+    func setPairingMode(_ enabled: Bool) { session?.setPairingMode(enabled) }
+    func powerOff() { session?.powerOff() }
+    func forgetPairedDevice(_ address: String) { session?.forgetPairedDevice(address) }
+
+    /// Multipoint: switch audio back to this Mac when another device takes it.
+    /// Persisted; applied to every session.
+    var pinPlaybackToThisMac: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.pinKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.pinKey)
+            session?.pinPlaybackToLocalDevice = newValue
+        }
+    }
+    private static let pinKey = "pinPlaybackToThisMac"
 
     // Button controls
     func setButtonFunctions(_ assignment: ButtonAssignment) { session?.setButtonFunctions(assignment) }
@@ -164,21 +206,23 @@ final class SonyBluetoothManager: NSObject {
 
     @objc private func bluetoothDeviceConnected(_ notification: IOBluetoothUserNotification,
                                                 device: IOBluetoothDevice) {
-        guard self.device == nil else { return }
-        if Self.isSonyHeadset(device) {
-            attach(device)
+        onMain { [weak self] in
+            guard let self = self, self.device == nil, Self.isSonyHeadset(device) else { return }
+            self.attach(device)
         }
     }
 
     @objc private func bluetoothDeviceDisconnected(_ notification: IOBluetoothUserNotification,
                                                    device: IOBluetoothDevice) {
-        guard device == self.device else { return }
-        log("device disconnected")
-        detach()
-        state.markDisconnected()
-        onDeviceDisconnected?()
-        // Another Sony device may still be connected.
-        attachToFirstConnectedSonyDevice()
+        onMain { [weak self] in
+            guard let self = self, device == self.device else { return }
+            self.log("device disconnected")
+            self.detach()
+            self.state.markDisconnected()
+            self.onDeviceDisconnected?()
+            // Another Sony device may still be connected.
+            self.attachToFirstConnectedSonyDevice()
+        }
     }
 
     private func attachToFirstConnectedSonyDevice() {
@@ -202,15 +246,17 @@ final class SonyBluetoothManager: NSObject {
         state.isDeviceConnected = true
         log("attached \(name)")
 
-        let session = SonyDeviceSession(deviceName: name, transport: self)
+        reconnectAttempt = 0
+        let session = SonyDeviceSession(deviceName: name, transport: self, timing: .live)
         session.localAddress = IOBluetoothHostController.default()?.addressAsString()
         state.localDeviceAddress = session.localAddress
         session.log = { DiagnosticLog.shared.log($0) }
         session.onStatusChange = { [weak self] status in self?.state.apply(status) }
         session.onReady = { [weak self] in
-            guard let self = self, self.state.isDeviceConnected else { return }
+            guard let self = self, self.state.isDeviceConnected, self.state.isHandshakeComplete else { return }
             self.onDeviceReady?()
         }
+        session.pinPlaybackToLocalDevice = pinPlaybackToThisMac
         self.session = session
         state.apply(session.status)
 
@@ -220,22 +266,31 @@ final class SonyBluetoothManager: NSObject {
     private func detach() {
         disconnectNotification?.unregister()
         disconnectNotification = nil
+        tearDownChannel()
+        device = nil
+        session = nil
+        candidates = []
+        candidateIndex = 0
+        sdpQueryInFlight = false
+        isOpeningChannel = false
+        openTimeout?.cancel()
+        sdpTimeout?.cancel()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectAttempt = 0
+    }
+
+    /// Closes our channel object (if any) without callbacks and frees any
+    /// write buffers still queued on it.
+    private func tearDownChannel() {
         if let channel = channel {
             channel.setDelegate(nil)
             if channel.isOpen() { channel.close() }
         }
         channel = nil
-        device = nil
-        session = nil
-        candidates = []
-        candidateIndex = 0
-        openAttempts = 0
-        sdpQueryInFlight = false
-        isOpeningChannel = false
-        openTimeout?.cancel()
-        sdpTimeout?.cancel()
-        backgroundRetry?.cancel()
-        backgroundRetries = 0
+        channelOpenedAt = nil
+        for (pointer, _) in pendingWrites { pointer.deallocate() }
+        pendingWrites.removeAll()
     }
 
     // MARK: SDP
@@ -283,15 +338,19 @@ final class SonyBluetoothManager: NSObject {
 
     /// IOBluetoothDevice async SDP callback (informal protocol).
     @objc func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
-        guard device == self.device, sdpQueryInFlight else { return }
+        onMain { [weak self] in self?.handleSDPComplete(device, status: status) }
+    }
+
+    private func handleSDPComplete(_ device: IOBluetoothDevice?, status: IOReturn) {
+        guard let device = device, device == self.device, sdpQueryInFlight else { return }
         sdpQueryInFlight = false
         sdpTimeout?.cancel()
         candidates = Self.channelCandidates(for: device)
         candidateIndex = 0
         if candidates.isEmpty {
-            session?.transportDidFailToOpen(status == kIOReturnSuccess
+            openFailed(status == kIOReturnSuccess
                 ? "This device doesn't expose Sony's control service."
-                : "Service discovery failed (\(status)).")
+                : "Service discovery failed (\(status)).", retry: status != kIOReturnSuccess)
         } else {
             openNextCandidate()
         }
@@ -301,9 +360,10 @@ final class SonyBluetoothManager: NSObject {
 
     private func openNextCandidate() {
         guard let device = device, device.isConnected() else {
-            session?.transportDidFailToOpen("Headset is not connected.")
+            openFailed("Headset is not connected.", retry: false)
             return
         }
+        guard !isOpeningChannel else { return } // one open at a time per channel object
 
         if candidates.isEmpty {
             candidates = Self.channelCandidates(for: device)
@@ -316,13 +376,13 @@ final class SonyBluetoothManager: NSObject {
             let status = device.performSDPQuery(self, uuids: Self.sonyServiceUUIDs)
             if status != kIOReturnSuccess {
                 sdpQueryInFlight = false
-                session?.transportDidFailToOpen("Service discovery failed (\(status)).")
+                openFailed("Service discovery failed (\(status)).", retry: true)
             } else {
                 let timeout = DispatchWorkItem { [weak self] in
                     guard let self = self, self.sdpQueryInFlight else { return }
                     self.sdpQueryInFlight = false
                     self.log("SDP query timed out")
-                    self.session?.transportDidFailToOpen("The headset didn't answer service discovery.")
+                    self.openFailed("The headset didn't answer service discovery.", retry: true)
                 }
                 sdpTimeout = timeout
                 DispatchQueue.main.asyncAfter(deadline: .now() + sdpQueryTimeout, execute: timeout)
@@ -331,11 +391,10 @@ final class SonyBluetoothManager: NSObject {
         }
 
         let candidate = candidates[candidateIndex]
-        openAttempts += 1
         session?.versionHint = candidate.versionHint
-        log("opening RFCOMM channel \(candidate.channelID) (SDP hint \(candidate.versionHint.rawValue)), attempt \(openAttempts)")
+        log("opening RFCOMM channel \(candidate.channelID) (SDP hint \(candidate.versionHint.rawValue))")
 
-        channel = nil
+        tearDownChannel()
         isOpeningChannel = true
         var newChannel: IOBluetoothRFCOMMChannel?
         let status = device.openRFCOMMChannelAsync(&newChannel,
@@ -349,8 +408,8 @@ final class SonyBluetoothManager: NSObject {
         if channel == nil { channel = newChannel }
         guard isOpeningChannel else { return } // completion already arrived synchronously
         if let open = newChannel, open.isOpen() {
-            // Already open (e.g. kept by macOS after an idle close): no
-            // completion callback may follow.
+            // Already open (macOS may keep one per device and channel ID):
+            // no completion callback may follow.
             log("RFCOMM channel was already open")
             channelDidOpen(open)
             return
@@ -359,8 +418,7 @@ final class SonyBluetoothManager: NSObject {
     }
 
     /// Waits for the open to finish. Besides the delegate callback, polls
-    /// `isOpen()`: on some systems the completion callback never arrives
-    /// even though the channel opened.
+    /// `isOpen()`, in case the completion callback is lost.
     private func armOpenTimeout() {
         openTimeout?.cancel()
         openStartedAt = Date()
@@ -382,44 +440,20 @@ final class SonyBluetoothManager: NSObject {
             }
             self.log("RFCOMM open timed out after \(Int(self.channelOpenTimeout)) s")
             self.isOpeningChannel = false
-            if let stale = self.channel {
-                stale.setDelegate(nil)
-                stale.close()
-            }
+            self.tearDownChannel()
             self.channelOpenFailed(status: kIOReturnTimeout)
         }
         openTimeout = poll
         DispatchQueue.main.asyncAfter(deadline: .now() + openPollInterval, execute: poll)
     }
 
-    /// After giving up, try again quietly while the headset stays connected:
-    /// the control channel often frees up a little later.
-    private var backgroundRetry: DispatchWorkItem?
-    private var backgroundRetries = 0
-    private let maxBackgroundRetries = 4
-
-    private func scheduleBackgroundRetry() {
-        backgroundRetry?.cancel()
-        guard backgroundRetries < maxBackgroundRetries else { return }
-        backgroundRetries += 1
-        let delay = 10.0 * Double(backgroundRetries)
-        log("will retry the control channel in \(Int(delay)) s")
-        let retry = DispatchWorkItem { [weak self] in
-            guard let self = self, let device = self.device, device.isConnected(),
-                  self.channel == nil, !self.isOpeningChannel else { return }
-            self.session?.refreshStatus()
-        }
-        backgroundRetry = retry
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
-    }
-
     private func channelDidOpen(_ rfcommChannel: IOBluetoothRFCOMMChannel) {
-        backgroundRetry?.cancel()
-        backgroundRetries = 0
         isOpeningChannel = false
         openTimeout?.cancel()
+        reconnectWork?.cancel()
+        reconnectWork = nil
         channel = rfcommChannel
-        openAttempts = 0
+        channelOpenedAt = Date()
         log("RFCOMM channel open (MTU \(rfcommChannel.getMTU()))")
         session?.transportDidOpen()
     }
@@ -428,25 +462,48 @@ final class SonyBluetoothManager: NSObject {
         log("RFCOMM open failed (\(status))")
         isOpeningChannel = false
         openTimeout?.cancel()
-        channel = nil
+        tearDownChannel()
         if candidateIndex + 1 < candidates.count {
-            // The other MDR service may be the one this model answers on.
+            // The other MDR service (a different channel) may be the one this
+            // model answers on.
             candidateIndex += 1
             openNextCandidate()
-        } else if openAttempts < maxOpenAttempts {
-            candidateIndex = 0
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.openNextCandidate()
-            }
-        } else {
-            openAttempts = 0
-            candidateIndex = 0
-            let busy = status == kIOReturnTimeout
-                ? "The headset didn't answer. If the Sony app is open on your phone, close it, then click Reconnect."
-                : "Couldn't open the headset's control channel (\(status))."
-            session?.transportDidFailToOpen(busy)
-            scheduleBackgroundRetry()
+            return
         }
+        candidateIndex = 0
+        openFailed(status == kIOReturnTimeout
+            ? "The headset didn't answer. If the Sony app is open on your phone, close it."
+            : "Couldn't open the headset's control channel (\(status)).", retry: true)
+    }
+
+    /// Reports the failure to the session and, while the headset is still
+    /// connected, schedules another try.
+    private func openFailed(_ message: String, retry: Bool) {
+        session?.transportDidFailToOpen(message)
+        if retry { scheduleReconnect(reason: message) }
+    }
+
+    /// Reconnects on our own with growing delays while the headset stays
+    /// connected. A user action (`ensureControlChannel`) restarts the series.
+    private func scheduleReconnect(reason: String) {
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        guard let device = device, device.isConnected() else { return }
+        guard reconnectAttempt < reconnectDelays.count else {
+            log("stopped reconnecting after \(reconnectAttempt) tries; will retry when the menu is opened")
+            return
+        }
+        let delay = reconnectDelays[reconnectAttempt]
+        reconnectAttempt += 1
+        log("reconnecting in \(Int(delay)) s")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, let device = self.device, device.isConnected(),
+                  self.channel == nil, !self.isOpeningChannel else { return }
+            self.reconnectWork = nil
+            self.session?.ensureChannelOpen()
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// The channel being opened, even if IOBluetooth hands back a different
@@ -456,6 +513,11 @@ final class SonyBluetoothManager: NSObject {
         guard candidates.indices.contains(candidateIndex) else { return false }
         return rfcommChannel.getID() == candidates[candidateIndex].channelID
             && rfcommChannel.getDevice() == device
+    }
+
+    /// Runs `body` on the main thread: inline if already there, else async.
+    private func onMain(_ body: @escaping () -> Void) {
+        if Thread.isMainThread { body() } else { DispatchQueue.main.async(execute: body) }
     }
 
     private func log(_ message: String) {
@@ -470,28 +532,34 @@ extension SonyBluetoothManager: SonyTransport {
     var isOpen: Bool { channel?.isOpen() ?? false }
 
     func openChannel() {
-        openAttempts = 0
         openNextCandidate()
     }
 
+    /// Queues the frame with `writeAsync`, so a slow headset never blocks the
+    /// main thread (`writeSync` waits for RFCOMM credits).
     func write(_ bytes: [UInt8]) -> Bool {
-        guard let channel = channel, channel.isOpen() else { return false }
-        var buffer = bytes
-        let mtu = max(Int(channel.getMTU()), 1)
+        guard let channel = channel, channel.isOpen(), !bytes.isEmpty else { return false }
+        let mtu = max(Int(channel.getMTU()), 16)
         var offset = 0
-        var ok = true
-        buffer.withUnsafeMutableBytes { raw in
-            guard let base = raw.baseAddress else { ok = false; return }
-            while offset < raw.count {
-                let chunk = min(mtu, raw.count - offset)
-                if channel.writeSync(base + offset, length: UInt16(chunk)) != kIOReturnSuccess {
-                    ok = false
-                    return
+        while offset < bytes.count {
+            let length = min(mtu, bytes.count - offset)
+            let buffer = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 1)
+            bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    buffer.copyMemory(from: base.advanced(by: offset), byteCount: length)
                 }
-                offset += chunk
             }
+            pendingWrites[buffer] = length
+            let status = channel.writeAsync(buffer, length: UInt16(length), refcon: buffer)
+            if status != kIOReturnSuccess {
+                pendingWrites.removeValue(forKey: buffer)
+                buffer.deallocate()
+                log("RFCOMM write failed (\(status))")
+                return false
+            }
+            offset += length
         }
-        return ok
+        return true
     }
 }
 
@@ -500,6 +568,10 @@ extension SonyBluetoothManager: SonyTransport {
 extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
 
     func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
+        onMain { [weak self] in self?.handleOpenComplete(rfcommChannel, status: error) }
+    }
+
+    private func handleOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel?, status error: IOReturn) {
         // May arrive before openRFCOMMChannelAsync has returned the channel.
         guard let rfcommChannel = rfcommChannel,
               rfcommChannel === channel || (isOpeningChannel && isExpected(rfcommChannel)) else { return }
@@ -514,16 +586,46 @@ extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
     func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!,
                            data dataPointer: UnsafeMutableRawPointer!,
                            length dataLength: Int) {
-        guard rfcommChannel === channel, let dataPointer = dataPointer, dataLength > 0 else { return }
-        session?.receive(Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength)))
+        guard let dataPointer = dataPointer, dataLength > 0 else { return }
+        // The buffer is only valid during this call: copy before hopping.
+        let bytes = Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
+        onMain { [weak self] in
+            guard let self = self, rfcommChannel === self.channel else { return }
+            self.session?.receive(bytes)
+        }
+    }
+
+    func rfcommChannelWriteComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!,
+                                    refcon: UnsafeMutableRawPointer!,
+                                    status error: IOReturn) {
+        onMain { [weak self] in
+            guard let self = self else { return }
+            if let refcon = refcon, self.pendingWrites.removeValue(forKey: refcon) != nil {
+                refcon.deallocate()
+            }
+            if error != kIOReturnSuccess { self.log("RFCOMM write completed with error \(error)") }
+        }
     }
 
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
-        guard rfcommChannel === channel else { return }
-        // Sony closes idle control channels while A2DP stays up. Keep the
-        // device "connected"; the session reopens on the next interaction.
-        channel = nil
-        session?.transportDidClose()
-        state.isDeviceConnected = device?.isConnected() ?? false
+        onMain { [weak self] in
+            guard let self = self, rfcommChannel === self.channel else { return }
+            if self.isOpeningChannel {
+                // Closed before it ever opened: that's a failed open.
+                self.isOpeningChannel = false
+                self.channelOpenFailed(status: kIOReturnNotOpen)
+                return
+            }
+            let openFor = self.channelOpenedAt.map { Date().timeIntervalSince($0) } ?? 0
+            self.log("RFCOMM channel closed by the headset after \(Int(openFor)) s")
+            self.tearDownChannel()
+            self.session?.transportDidClose()
+            let stillConnected = self.device?.isConnected() ?? false
+            self.state.isDeviceConnected = stillConnected
+            // A channel that stayed up a while starts a fresh series; one that
+            // keeps dropping right after opening keeps backing off.
+            if openFor > 20 { self.reconnectAttempt = 0 }
+            if stillConnected { self.scheduleReconnect(reason: "channel closed") }
+        }
     }
 }

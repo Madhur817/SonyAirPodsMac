@@ -35,10 +35,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeState()
 
         bluetooth.onDeviceReady = { [weak self] in
-            self?.hud.show(reason: .connected)
+            guard let self = self, !self.popover.isShown else { return }
+            self.hud.show(reason: .connected)
         }
-        bluetooth.start()
-        audioMonitor.start()
+        // Two copies would fight over the headset's single control channel
+        // (e.g. an old build still running after downloading a new one).
+        if quitOtherInstances() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.startBluetooth() }
+        } else {
+            startBluetooth()
+        }
 
         hotkey = HotkeyManager(keyCode: UInt32(kVK_ANSI_A),
                                modifiers: UInt32(optionKey | cmdKey)) { [weak self] in
@@ -47,6 +53,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hotkey?.register() == false {
             NSLog("[SonyAirPodsMac] ⌥⌘A is already taken by another app")
         }
+    }
+
+    private func startBluetooth() {
+        bluetooth.start()
+        audioMonitor.start()
+    }
+
+    /// Asks other running copies of this app to quit. Returns true if any were found.
+    private func quitOtherInstances() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0 != NSRunningApplication.current }
+        for app in others {
+            DiagnosticLog.shared.log("quitting another running copy (pid \(app.processIdentifier))")
+            app.terminate()
+        }
+        return !others.isEmpty
     }
 
     func applicationWillTerminate(_ notification: Notification) {
