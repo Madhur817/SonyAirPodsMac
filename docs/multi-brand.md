@@ -2,7 +2,7 @@
 
 OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`) and the Samsung Galaxy Buds driver (`Brands/Samsung/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore and Samsung drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`), the Bose driver (`Brands/Bose/`) and the Samsung Galaxy Buds driver (`Brands/Samsung/`) for headphones the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore, Bose and Samsung drivers haven't been tried on real headphones yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
@@ -10,6 +10,7 @@ OpenSoundLink started with Sony's MDR protocol. This document covers what public
 | 1b | The Nothing / CMF core with tests ([section 1b](#1b-research-nothing-and-cmf)) | done |
 | 1c | The Soundcore core with tests ([section 1c](#1c-research-anker-soundcore)) | done |
 | 1d | The Samsung Galaxy Buds driver with tests, wired in ([section 1d](#1d-research-samsung-galaxy-buds)) | done |
+| 1e | The Bose core with tests, wired into the app ([section 1e](#1e-research-bose)) | done |
 | 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO, Nothing and Soundcore drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
@@ -353,6 +354,93 @@ Ambient sound volume (`0x84`) and the custom ambient sound (`0x82`), the Buds2-a
 
 ---
 
+## 1e. Research: Bose
+
+Bose headphones and earbuds speak one protocol, BMAP, over Bluetooth Classic RFCOMM. The framing has not changed from the QC35 to the QC Ultra generation. What changed is how noise cancelling is controlled: levels on the QC35, an 11-step scale on the NC 700, stored audio modes from the QC45 on.
+
+### Sources
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [based-connect](https://github.com/Denton-L/based-connect) (Denton-L, checked 2026-12-16) | GPL-3.0 | The original reverse engineering, on the QC35: the session opener, product id, firmware, battery, noise levels, auto-off, voice prompts, pairing. Linux (BlueZ), channel 8 hard-coded |
+| [bose-rfcomm](https://github.com/kaledcorona/bose-rfcomm) `REFERENCE.md`, `docs/PROTOCOL.md`, `docs/BMAP.md` (checked 2026-12-16) | Tools MIT, documentation CC BY 4.0 | A specification observed on a QC35, Sport Earbuds, QC Earbuds II and QC Ultra Headphones: operators and refusal codes with the vendor's names (read from the official app), the product-id table, the function mask, battery records, the noise registers, the mode table and mode switching, and the finding that the RFCOMM channel differs per model |
+| [bosectl](https://github.com/aaronsb/bosectl) (Aaron Bockelie, checked 2026-12-16) | MIT | Per-model configs confirmed on hardware (QC35 II, NC 700, QC45 on macOS through IOBluetooth, QuietComfort Headphones, QC Ultra Headphones 2nd Gen, QC Ultra Earbuds 2nd Gen), conformance cases with the exact bytes, captures, and the NC 700's notification setup |
+| [BoseBar](https://github.com/mschoenbein/bosebar) (Markus Schönbein, checked 2026-12-16) | MIT | A native Swift macOS menu-bar app for the QuietComfort Headphones (2023): how macOS reaches the channel (SPP's SDP record), mode switching answered with Processing, the 500 ms of chatter after the channel opens |
+| [python-bmap](https://github.com/prototux/python-bmap) | Apache-2.0 | A small early client; nothing beyond the above |
+| [airbose](https://github.com/xarmaq/airbose) (NC 700, Android) | AGPL-3.0 | Not used |
+| Gadgetbridge (Bose support, QC35 / NC 700) | AGPL-3.0 | Not used (and its home, codeberg.org, is not reachable from the build sandbox) |
+
+Other GitHub projects (jpita/bose-headphones-control, Alexma03/open-headset-control, safakkizkin/modebar, all MIT) build on bosectl's findings and add nothing the driver needs. The core in `OpenSoundLink/Brands/Bose/` is our own code: byte layouts re-implemented from these sources, which each file header credits.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM, the Serial Port Profile service.** BMAP answers on the device's SPP channel on every model in the sources: channel 8 on the QC35, QC45 and NC 700, 8 or 9 on the QuietComfort Headphones, 1 or 2 on the QC Ultra generation. Hard-coding channel 8 (based-connect) is wrong for the newer models.
+- Bose's vendor service `00000000-DECA-FADE-DECA-DEAFDECACAFF` is listed on every model, but it is **not** the control channel: on the NC 700 its channel only repeats a status beacon (`ff 55 02 00 ee 10`) and ignores commands (bosectl); on the QC Ultra models it sits on channel 14, where BMAP doesn't answer (bose-rfcomm). The QC Ultra generation adds two more vendor services (channels 22 and 24; 24 is probably firmware update and must not be probed) and Qualcomm's GAIA services.
+- So the app opens SPP and only SPP (`RFCOMMTransport` gets `[SPP]`, so its "SPP only when nothing else is listed" rule never skips it). macOS exposes SPP's channel through the device's cached SDP record; when the cache is empty the transport runs an SDP query, as BoseBar does. The QC Ultra Headphones list two SPP records (channels 1 and 2); IOBluetooth returns one, which needs checking on hardware.
+- Detection: the vendor UUID first (it is Bose's own), then the name "Bose …" after Sony's name rule. Bose's speakers ("Bose SoundLink …", soundbars, home speakers) speak BMAP too and are left out of the name rule. Plain SPP is never evidence, and the device must be an audio device, as for every brand other than Sony.
+- Timing: BoseBar throws away what the headset sends in the first 500 ms after the channel opens, so the handshake waits 500 ms and drops anything earlier. One request in flight, 1 s reply timeout, 2 retries (the open clients wait 1–3 s). No source documents battery pushes, so the battery is re-read every 60 s, which also keeps the channel busy.
+
+### Framing
+
+```
+<function block> <function> <flags> <length> <payload>
+```
+
+- Verified: based-connect's frames (`01 06 02 01 03` sets the QC35's noise level), bose-rfcomm's RFCOMM-level captures and bosectl's conformance cases all have this layout. The length is one byte. There is **no start byte, checksum or escaping** (RFCOMM provides integrity), and no sequence number: a reply is the frame at the request's address with a reply operator.
+- The low nibble of `flags` is the operator, the vendor's enum: `00` Set, `01` Get, `02` SetGet (write and return the new value), `03` Status, `04` Error (payload byte 0 = reason), `05` Start, `06` Result, `07` Processing. bose-rfcomm corrected the earlier reading of `06` and `07`. bosectl reads bits 4–5 as a port (non-zero only after a routing setup) and bits 6–7 as a device id.
+- A Set or Status from the headset that answers nothing is an update (a mode change from the button).
+- Listings (`Start`) answer Processing, then one Status per record, then Result. A switch answers Result on the QC Ultra and Processing (then a Status) on the QuietComfort Headphones.
+- Refusals: `01` length, `03` block not supported, `04` function not supported, `05` operator not supported, `06` invalid data, `07` data unavailable, `08` runtime (also: index past the end of a table), `0a` invalid state, `0c` busy. Refusal `18` (not in the vendor's table) locks the QC Ultra generation's diagnostic blocks behind a challenge signed by Bose's servers; nothing a user changes is behind it.
+- The parser has no marker to sync on, so it recognises a frame by its header: a function block ≤ `1F` (the highest in the vendor's table), port 0 and a defined operator. Bytes that can't start a frame are skipped; garbage that happens to look like a header is read as one. In practice the channel carries only BMAP.
+
+### Commands the core uses
+
+| Function | Request | Reply | Models |
+|---|---|---|---|
+| Session opener (BMAP version) | `00 01 01 00` | `00 01 03 05 "1.0.4"` | All (some answer nothing before it) |
+| Product id and variant | `00 03 01 00` | `00 03 03 03 <id u16 BE> <variant>`, e.g. `40 0C 01` | All |
+| Firmware | `00 05 01 00` | ASCII, e.g. `4.0.4-4360+de6a887` | All |
+| Battery | `02 02 01 00` | QC35: `<percent>`. Others: `<percent> ff ff <index>` per cell (`00 00` in the middle on some). Index `00` = the whole headset | All |
+| Noise levels (QC35) | `01 06 01 00`; set `01 06 02 01 <level>` | `<level> <mask>`: `00` off, `01` high, `03` low; mask `0B` = the accepted levels. `02` (wind) is refused on bose-rfcomm's QC35 and not offered | QC35, QC35 II |
+| Noise scale (NC 700) | `01 05 01 00`; set `01 05 02 02 <step> 01` | `0B <step> <flags>`: 11 steps, step 0 cancels most. The Bose app shows `10 − step` | NC 700 |
+| Notifications | `09 02 02 05 01 00 05 02 37` (the Bose app's payload) | Status | NC 700: it answers no write without it |
+| Audio modes | List `1F 01 05 00`; current `1F 03 01 00`; switch `1F 03 05 02 <index> 00` (00 = no spoken prompt) | Records `1F 06 03 …`: `<index> <prompt u16> <configurable> <configured> <favorite> <name 32>…` (44, 47 or 48 bytes) | QC45 and newer |
+| EQ | `01 07 01 00`; set `01 07 02 02 <value, signed> <band>`, one band per write | `(<min> <max> <value> <band>)×3`, −10…+10, bands 0 bass, 1 mid, 2 treble | QC45, QuietComfort Headphones, QC Ultra Headphones (both) |
+| Auto-off | `01 04 01 00`; set `01 04 02 01 <minutes>` | `<minutes>`: 0 never, 5, 20, 40, 60, 180 | QC35 family |
+| Voice prompts | `01 03 01 00`; set `01 03 02 01 <flags>` | `<flags> …`: bit 5 on, bits 0–4 language | QC35 family |
+
+Handshake: the opener, the product id, notifications where the model needs them, then queued changes, then the status reads (battery, the model's noise register or mode listing, EQ, QC35 settings, firmware). A write's reply is its read-back (SetGet returns the new value); a refused write is followed by a read. A mode switch is followed by a read of the current mode.
+
+How the modes map: modes 0 and 1 are Quiet and Aware on every model that has modes (their records carry prompt ids `01` and `02`), shown as the Noise Cancelling and Transparency pills. The mode listing also fills the Listening Mode picker with every stored mode, user modes included (an empty slot has prompt 0 and an empty or "None" name). A user's mode leaves the pills unselected. The NC 700's scale doesn't map onto `HeadsetNoiseLevel`, so it is a 0–10 "Noise Cancelling" slider (an extra), as the Bose app shows it, and the NC 700 has no pills. The EQ bands are three sliders (extras), since Bose has no presets.
+
+### Model differences
+
+Keyed by the product id from `00 03`, which bose-rfcomm and bosectl both read from the vendor's product table (it is also the Bluetooth Device ID's product id). A model that isn't in the table gets its firmware and, when it reports one cell, its battery; no noise control, EQ or extras.
+
+| Product id | Model | Noise | EQ | Battery | Evidence |
+|---|---|---|---|---|---|
+| `400C` | QuietComfort 35 | Levels: off, high, low | — | Single | based-connect, bose-rfcomm (every level written and read back), bosectl |
+| `4020` | QuietComfort 35 II | Levels | — | Single | based-connect lists it with noise cancelling; bosectl on hardware |
+| `4024` | Noise Cancelling Headphones 700 | 0–10 slider | Read only in the sources; not offered | Single | bosectl on hardware (scale write, notifications) |
+| `4039` | QuietComfort 45 | Quiet, Aware, user modes | Yes | Single (`00`) | bosectl on macOS: reads, mode listing, switching |
+| `4075` | QuietComfort Headphones (2023) | Quiet, Aware, user modes | Yes | Single | BoseBar and bosectl on hardware |
+| `4066` | QC Ultra Headphones | Quiet, Aware, user modes | Yes | Single (`00`) | bose-rfcomm: switching across four modes, EQ write |
+| `4082` | QC Ultra Headphones (2nd Gen) | Quiet, Aware, Immersion, Cinema, user modes | Yes | Single (`00`) | bosectl on hardware |
+| `4062` | QC Ultra Earbuds (2nd Gen) | As above | Not confirmed; not offered | `01` right, `02` left, `03` case (`04` both buds, not shown) | bosectl on hardware |
+| `4064` | QC Earbuds II | Quiet, Aware | Not confirmed | Cells not named: not shown | bose-rfcomm (mode records; index `04` named the case once, never read) |
+| `402F` | QC Earbuds (1st gen) | Quiet, Aware | Not confirmed | Cells not named | bosectl (switching works; the mode write doesn't) |
+
+No `HeadsetDriver` capability fields were added: the brand case `.bose`, the vendor UUID in `knownServiceUUIDs` and two detection rules are the only changes to `Brands/Common`.
+
+### Candidates and what's not covered
+
+- **Models:** QC Ultra Earbuds 1st gen (`4072`), Ultra Open Earbuds (`4068`, bosectl config without noise control), QuietComfort Headphones 2nd Gen (`4083`, codename unconfirmed, the QC Ultra 2 layout), Sport Earbuds (`402D`, no ANC; two cells whose sides aren't named), SoundSport Free (`4018`), QuietControl 30 (`4014`; based-connect lists it with noise cancelling), Sport Open Earbuds, Frames. Add each with a capture of `00 03`, `02 02` and the noise register.
+- **Wear / on-head:** `02 09` (InEar) and `01 10` (on-head detection, a setting) are named by the vendor but not decoded in any source; `wear` stays nil.
+- The QC Ultra generation's live CNC level and spatial audio (`1F 0A`), editing user modes (`1F 06` writes; the read and write layouts differ), wind block, auto-CNC, buttons (`01 09`), multipoint (`01 0A`), sidetone (`01 0B`), auto play/pause (`01 18`), the paired-device list (`04 04`, `04 05`), volume and now playing (`05 05`, `05 06`), the NC 700's CNC presets (`01 0F`), the QC35's wind level, voice prompts and auto-off on newer models (their records differ from the QC35's), and charging state (not in the battery record).
+- Anything behind refusal `18`, and BLE (the `FEBE` GATT service).
+
+---
+
 ## 2. Research: the other brands
 
 Survey of open-source work, checked by cloning each project and reading its licence file. Gadgetbridge findings come from the 2024-12 GitHub mirror.
@@ -566,3 +654,16 @@ The Samsung core is tested against simulated buds that start from extended statu
 - Charging flags in `0x60` and the extended-status tail (no capture shows a bud charging), and the case battery with the lid closed.
 - The touch lock on the Buds+, Live and Pro, and the EQ ids.
 - Multipoint: whether a Mac and a phone with Galaxy Wearable can both hold the channel.
+
+### Bose
+
+The Bose core is tested against a simulated headset built from the documented frames and the sources' conformance cases, not against real headphones. Someone needs to confirm on hardware:
+
+- The connect path on macOS: that IOBluetooth's cached SPP record leads to the BMAP channel on every table entry (8 on the QC35, QC45, NC 700 and QuietComfort Headphones; 1 or 2 on the QC Ultra models, which list two SPP records), and that an SDP query fills an empty cache.
+- The handshake on each entry: that `00 01` and `00 03` are answered, whether 500 ms is the right settle delay, and that the NC 700 answers its CNC write once `09 02` is sent.
+- Noise writes and read-back: the QC35's high / low / off and its mask; the NC 700's scale (shown 0–10, 10 cancelling most); mode switching on each modes model, including how each answers a switch (Result or Processing) and whether a Status follows a button press.
+- The mode listing on each modes model: that `1F 01` lists every record and the current mode, and that empty slots are told apart from users' modes.
+- EQ writes on the QC45: bosectl's hardware report got refusals for other payload orders, never for `<value> <band>`.
+- Battery cells on earbuds: the QC Ultra Earbuds (2nd Gen) mapping, and which cells the QC Earbuds II and QC Earbuds report. Whether any model pushes battery changes, so the 60 s re-read could be longer.
+- The QC35's auto-off and voice-prompt writes, and whether the QC35 II accepts the same.
+- Multipoint: whether the Mac can hold the channel while a phone with the Bose app is connected (BoseBar reports the channel being busy then).

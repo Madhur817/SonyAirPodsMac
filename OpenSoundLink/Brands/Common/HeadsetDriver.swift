@@ -9,8 +9,8 @@
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
 //  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
-//  (Brands/Nothing), Soundcore (Brands/Soundcore) and Samsung Galaxy Buds
-//  (Brands/Samsung) implement it; the app's
+//  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose) and
+//  Samsung Galaxy Buds (Brands/Samsung) implement it; the app's
 //  HeadsetController runs whichever the connected device needs.
 //
 //  Foundation-only: built by the `HeadsetCore` SwiftPM target and tested on
@@ -31,6 +31,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case soundcore
     /// Nothing and its CMF sub-brand (the Nothing X protocol).
     case nothing
+    /// Bose (BMAP).
+    case bose
     /// Samsung Galaxy Buds.
     case samsung
 
@@ -40,6 +42,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .oppoFamily: return "OPPO, OnePlus, realme"
         case .soundcore: return "Soundcore"
         case .nothing: return "Nothing, CMF"
+        case .bose: return "Bose"
         case .samsung: return "Samsung"
         }
     }
@@ -470,7 +473,8 @@ enum HeadsetBrandDetector {
     /// Every control-service UUID a rule below looks for, so the app knows
     /// which cached SDP records to check. Add a new brand's here too.
     static var knownServiceUUIDs: [String] {
-        sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID, SamsungProtocol.serviceUUID]
+        sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID]
+            + [BoseProtocol.vendorServiceUUID, SamsungProtocol.serviceUUID]
     }
 
     static func detect(_ device: HeadsetDeviceInfo) -> Match? {
@@ -488,6 +492,10 @@ enum HeadsetBrandDetector {
         }
         if uuids.contains(NothingProtocol.serviceUUID) {
             return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
+        }
+        // Bose lists its vendor service on every model, though BMAP runs on SPP.
+        if uuids.contains(BoseProtocol.vendorServiceUUID) {
+            return Match(brand: .bose, evidence: .serviceUUID(BoseProtocol.vendorServiceUUID))
         }
         if let uuid = SamsungProtocol.detectionEvidence(in: uuids) {
             return Match(brand: .samsung, evidence: .serviceUUID(uuid))
@@ -508,6 +516,9 @@ enum HeadsetBrandDetector {
         }
         if NothingProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .nothing, evidence: .name)
+        }
+        if BoseProtocol.nameLooksLikeBose(device.name) {
+            return Match(brand: .bose, evidence: .name)
         }
         if SamsungProtocol.nameLooksLikeGalaxyBuds(device.name), !uuids.contains(SamsungProtocol.legacyServiceUUID) {
             return Match(brand: .samsung, evidence: .name)

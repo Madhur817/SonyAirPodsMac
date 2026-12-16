@@ -326,6 +326,16 @@ final class HeadsetController: NSObject {
                                                 serviceUUIDs: HeadsetDiscovery.cachedServiceUUIDs(of: newDevice),
                                                 transport: transport, timing: .live)
             startDriver(driver, transport: transport)
+        case .bose:
+            // BMAP runs on the SPP service, not on Bose's vendor service.
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: [BoseProtocol.serialPortServiceUUID],
+                name: "BMAP",
+                missingMessage: "These headphones don't expose Bose's control service.",
+                noAnswerMessage: "The headphones didn't answer. If the Bose app is open on your phone, close it."))
+            let driver = BoseDeviceSession(deviceName: name, transport: transport, timing: .live)
+            driver.onSilentLink = { [weak transport] in transport?.tryNextService() }
+            startDriver(driver, transport: transport)
         }
     }
 

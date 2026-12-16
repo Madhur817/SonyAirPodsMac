@@ -67,7 +67,7 @@ final class HeadsetDiscovery: NSObject {
     private static let audioVideoMajorClass: BluetoothDeviceClassMajor = 0x04
 
     /// The brands the app starts a driver for.
-    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing, .soundcore, .samsung]
+    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing, .soundcore, .bose, .samsung]
 
     /// Which protocol `device` speaks, or nil if it isn't a headset we support.
     static func match(_ device: IOBluetoothDevice) -> HeadsetBrandDetector.Match? {
