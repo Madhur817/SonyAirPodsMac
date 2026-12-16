@@ -3,7 +3,8 @@
 //  SonyAirPodsMac
 //
 //  Control Center–style popover: device header, sound-mode pills, ambient
-//  level, EQ preset, DSEE and Speak-to-Chat.
+//  level, EQ preset, DSEE, Speak-to-Chat, button controls and the
+//  multipoint device list.
 //
 
 import SwiftUI
@@ -33,6 +34,12 @@ struct MenuBarPopoverView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 settingsSection
+                if state.hasButtonControls {
+                    controlsSection
+                }
+                if let devices = state.pairedDevices, !devices.isEmpty {
+                    devicesSection(devices)
+                }
             } else {
                 disconnectedSection
             }
@@ -214,6 +221,159 @@ struct MenuBarPopoverView: View {
         }
         .toggleStyle(.switch)
         .controlSize(.mini)
+    }
+
+    // MARK: Button controls
+
+    private var controlsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Controls")
+            if let buttons = state.buttonFunctions {
+                buttonPicker(title: "Left", symbol: "l.circle", selection: buttons.left) { function in
+                    manager.setButtonFunctions(ButtonAssignment(left: function, right: buttons.right))
+                }
+                buttonPicker(title: "Right", symbol: "r.circle", selection: buttons.right) { function in
+                    manager.setButtonFunctions(ButtonAssignment(left: buttons.left, right: function))
+                }
+            }
+            if let cycle = state.ambientButtonCycle {
+                HStack {
+                    Label("Sound Mode Button", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Picker("Sound Mode Button", selection: Binding(get: { cycle },
+                                                                   set: { manager.setAmbientButtonCycle($0) })) {
+                        ForEach(AmbientButtonCycle.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .controlSize(.small)
+                }
+            }
+            if let touch = state.touchSensorEnabled {
+                settingRow(title: "Touch Controls", symbol: "hand.tap",
+                           isOn: Binding(get: { touch }, set: { manager.setTouchSensor($0) }))
+            }
+        }
+        .padding(10)
+        .background(cardBackground)
+    }
+
+    private func buttonPicker(title: String, symbol: String, selection: EarbudButtonFunction,
+                              onChange: @escaping (EarbudButtonFunction) -> Void) -> some View {
+        HStack {
+            Label("\(title) Earbud", systemImage: symbol)
+                .font(.system(size: 12, weight: .medium))
+            Spacer()
+            Picker("\(title) Earbud", selection: Binding(get: { selection }, set: onChange)) {
+                ForEach(buttonOptions(including: selection)) { function in
+                    Text(buttonTitle(function)).tag(function)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .controlSize(.small)
+        }
+    }
+
+    /// Models without sound-mode control can't assign it to a button.
+    private func buttonOptions(including current: EarbudButtonFunction) -> [EarbudButtonFunction] {
+        EarbudButtonFunction.allCases.filter {
+            $0 != .ambientSoundControl || state.soundControl != .none || current == $0
+        }
+    }
+
+    private func buttonTitle(_ function: EarbudButtonFunction) -> String {
+        if function == .ambientSoundControl, state.soundControl == .ambientOnly { return "Ambient Sound" }
+        return function.title
+    }
+
+    // MARK: Multipoint devices
+
+    private func devicesSection(_ devices: [PairedDevice]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("Devices")
+                Spacer()
+                if state.isChangingConnection {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            ForEach(devices) { device in
+                deviceRow(device)
+            }
+            if let error = state.connectionError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(cardBackground)
+    }
+
+    private func deviceRow(_ device: PairedDevice) -> some View {
+        let isThisMac = state.isThisMac(device)
+        return HStack(spacing: 8) {
+            Image(systemName: deviceSymbol(device, isThisMac: isThisMac))
+                .font(.system(size: 13))
+                .frame(width: 20)
+                .foregroundStyle(device.isConnected ? Color.primary : Color.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isThisMac ? "\(device.name) (This Mac)" : device.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Text(device.isPlaying ? "Playing" : device.isConnected ? "Connected" : "Not Connected")
+                    .font(.system(size: 10))
+                    .foregroundStyle(device.isPlaying ? Color.accentColor : Color.secondary)
+            }
+            Spacer(minLength: 0)
+            if device.isPlaying {
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+            Menu {
+                if device.isConnected && !device.isPlaying {
+                    Button("Play Audio from This Device") { manager.switchPlaybackSource(to: device.address) }
+                }
+                if device.isConnected {
+                    Button(isThisMac ? "Disconnect This Mac" : "Disconnect") {
+                        manager.disconnectPairedDevice(device.address)
+                    }
+                } else {
+                    Button("Connect") { manager.connectPairedDevice(device.address) }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(state.isChangingConnection)
+            .accessibilityLabel("Actions for \(device.name)")
+        }
+    }
+
+    /// A best guess from the device's name; the headset doesn't say what it is.
+    private func deviceSymbol(_ device: PairedDevice, isThisMac: Bool) -> String {
+        if isThisMac { return "laptopcomputer" }
+        let name = device.name.lowercased()
+        if ["iphone", "pixel", "galaxy", "phone", "oneplus", "xiaomi", "redmi", "moto"].contains(where: name.contains) {
+            return "iphone"
+        }
+        if ["ipad", "tab"].contains(where: name.contains) { return "ipad" }
+        if ["mac", "book", "laptop", "pc", "desktop", "windows"].contains(where: name.contains) {
+            return "laptopcomputer"
+        }
+        if ["tv", "bravia"].contains(where: name.contains) { return "tv" }
+        return "dot.radiowaves.left.and.right"
     }
 
     // MARK: Disconnected

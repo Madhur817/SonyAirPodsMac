@@ -53,6 +53,30 @@ final class SonyHeadphoneState: ObservableObject {
     @Published var supportsSpeakToChat: Bool?
     @Published var supportsEqualizer: Bool?
 
+    // MARK: Button controls (nil = the model doesn't have it; hidden)
+
+    @Published var buttonFunctions: ButtonAssignment?
+    @Published var ambientButtonCycle: AmbientButtonCycle?
+    @Published var touchSensorEnabled: Bool?
+
+    // MARK: Multipoint
+
+    /// Devices the headset is paired with (nil = no multipoint).
+    @Published var pairedDevices: [PairedDevice]?
+    @Published var isChangingConnection = false
+    @Published var connectionError: String?
+    /// This Mac's Bluetooth address, to mark it in the device list.
+    @Published var localDeviceAddress: String?
+
+    var hasButtonControls: Bool {
+        buttonFunctions != nil || ambientButtonCycle != nil || touchSensorEnabled != nil
+    }
+
+    func isThisMac(_ device: PairedDevice) -> Bool {
+        guard let local = localDeviceAddress else { return false }
+        return PairedDevice.normalizedAddress(local) == PairedDevice.normalizedAddress(device.address)
+    }
+
     // MARK: Audio routing
 
     /// CoreAudio's default output is this headset.
@@ -110,6 +134,12 @@ final class SonyHeadphoneState: ObservableObject {
         set(\.supportsDSEE, status.supportsDSEE)
         set(\.supportsSpeakToChat, status.supportsSpeakToChat)
         set(\.supportsEqualizer, status.supportsEqualizer)
+        set(\.buttonFunctions, status.buttonFunctions)
+        set(\.ambientButtonCycle, status.ambientButtonCycle)
+        set(\.touchSensorEnabled, status.touchSensorEnabled)
+        set(\.pairedDevices, status.pairedDevices)
+        set(\.isChangingConnection, status.isChangingConnection)
+        set(\.connectionError, status.connectionError)
         set(\.lastError, status.lastError)
     }
 
@@ -125,6 +155,12 @@ final class SonyHeadphoneState: ObservableObject {
         supportsDSEE = nil
         supportsSpeakToChat = nil
         supportsEqualizer = nil
+        buttonFunctions = nil
+        ambientButtonCycle = nil
+        touchSensorEnabled = nil
+        pairedDevices = nil
+        isChangingConnection = false
+        connectionError = nil
         isHandshakeComplete = false
         isRFCOMMChannelOpen = false
         lastError = nil

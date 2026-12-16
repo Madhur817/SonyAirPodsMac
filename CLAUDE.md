@@ -39,7 +39,7 @@ Tests/SonyAirPodsMacTests/   protocol + session tests against FakeSonyHeadset (s
 ### 4.2 Framing
 `3E | type | seq | len (UInt32 BE) | payload | checksum | 3C`
 - checksum = sum of type..payload (unescaped) `& 0xFF`.
-- type: `0x01` ACK, `0x0C` command (all commands, v1 and v2), `0x0E` secondary command channel (incoming).
+- type: `0x01` ACK, `0x0C` command table 1 (most commands, v1 and v2), `0x0E` command table 2 (multipoint). The two tables reuse codes, so the decoder takes the frame type.
 
 ### 4.3 Escaping (everything between the markers, checksum included)
 `3C → 3D 2C`, `3D → 3D 2D`, `3E → 3D 2E` (escaped = byte & `0xEF`; unescape = byte | `0x10`).
@@ -60,6 +60,18 @@ Tests/SonyAirPodsMacTests/   protocol + session tests against FakeSonyHeadset (s
 | DSEE | `E8 02 00 <on>`; get `E6 02` | `E8 01 <on>`; get `E6 01` |
 | Speak-to-Chat | `F8 05 01 <on>`; get `F6 05` | `F8 0C <on ? 00 : 01> 01`; get `F6 0C` |
 | EQ preset | `58 01 <preset> 00`; get `56 01` | `58 00 <preset> 00`; get `56 00` |
+| Ambient-only sound control | — | get `66 22` / `66 21`; set `68 <22\|21> 01 <on> <voice> <level \| on>` (6 bytes) |
+| Earbud button functions | `F8 06 02 <L> <R>`; get `F6 06` | `F8 03 02 <L> <R>`; get `F6 03` |
+| Sound-mode button cycle | — (FA–FD are Speak-to-Chat settings on v1) | `FC 03 01 <00\|35> 01 00 <cycle>`; get `FA 03` |
+| Touch panel | `D8 D2 01 <on>`; get `D6 D2` | — |
+
+Button function codes: off `FF`, sound mode `00` (`35` on wind-noise models; reuse the code the headset reports), playback `20`, volume `10`.
+
+### 4.5.1 Multipoint (command table 2, frame type `0x0E`, same on v1 and v2)
+- Paired devices: get `36 <kind>` (kind `00` classic, `02` with Class of Device). Reply `37` / notify `39`: `[code, kind, count, {MAC 17 ASCII "AA:BB:…", connectedStatus, [CoD 3 bytes if kind 02], nameLen, name}×count, playbackDevice]`. Connected = status ≠ 0; playing = status == playbackDevice.
+- Connect / disconnect / forget: `3C <kind> <01 | 00 | 02> <MAC>`; result `3D <kind> <action> <result> <MAC>` (result low nibble: 0 ok, 1 error, 2 in progress, 3 busy).
+- Play audio from a device: `3C 01 <MAC>`; result `3D 01 <0 ok | 1 fail | 2 in call | 3 no A2DP | 4 voice assistant> <MAC>`.
+- Button controls and multipoint are probed: nil in `SonyDeviceStatus` (hidden in the UI) until the headset answers.
 
 Ambient level is 1…20. EQ preset codes are in `SonyEQPreset`. Models without noise cancelling (WF-C510 ambient-only; WF-C500, WH-CH520 neither) are listed in `SoundControlSupport.forModel`.
 

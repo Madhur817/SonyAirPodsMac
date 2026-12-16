@@ -102,6 +102,16 @@ final class SonyBluetoothManager: NSObject {
     func setSpeakToChat(_ enabled: Bool) { session?.setSpeakToChat(enabled) }
     func setEqualizer(_ preset: SonyEQPreset) { session?.setEqualizer(preset) }
 
+    // Button controls
+    func setButtonFunctions(_ assignment: ButtonAssignment) { session?.setButtonFunctions(assignment) }
+    func setAmbientButtonCycle(_ cycle: AmbientButtonCycle) { session?.setAmbientButtonCycle(cycle) }
+    func setTouchSensor(_ enabled: Bool) { session?.setTouchSensor(enabled) }
+
+    // Multipoint
+    func switchPlaybackSource(to address: String) { session?.switchPlaybackSource(to: address) }
+    func connectPairedDevice(_ address: String) { session?.connectPairedDevice(address) }
+    func disconnectPairedDevice(_ address: String) { session?.disconnectPairedDevice(address) }
+
     /// Snapshot of the connection plus the recent packet trace, for bug reports.
     func diagnosticsReport() -> String {
         let info = Bundle.main.infoDictionary
@@ -113,6 +123,10 @@ final class SonyBluetoothManager: NSObject {
             "UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)",
             "Battery: single=\(describe(state.battery)) L=\(describe(state.leftBattery)) "
                 + "R=\(describe(state.rightBattery)) case=\(describe(state.caseBattery))",
+            "Controls: buttons=\(state.buttonFunctions.map { "\($0.left.rawValue)/\($0.right.rawValue)" } ?? "-")"
+                + " ambientButton=\(state.ambientButtonCycle.map { "\($0)" } ?? "-")"
+                + " touch=\(state.touchSensorEnabled.map { "\($0)" } ?? "-")"
+                + " pairedDevices=\(state.pairedDevices.map { "\($0.count)" } ?? "-")",
             "RFCOMM candidates: " + candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }.joined(separator: ", ")
         ]
         if let error = state.lastError { header.append("Last error: \(error)") }
@@ -168,6 +182,8 @@ final class SonyBluetoothManager: NSObject {
         log("attached \(name)")
 
         let session = SonyDeviceSession(deviceName: name, transport: self)
+        session.localAddress = IOBluetoothHostController.default()?.addressAsString()
+        state.localDeviceAddress = session.localAddress
         session.log = { DiagnosticLog.shared.log($0) }
         session.onStatusChange = { [weak self] status in self?.state.apply(status) }
         session.onReady = { [weak self] in

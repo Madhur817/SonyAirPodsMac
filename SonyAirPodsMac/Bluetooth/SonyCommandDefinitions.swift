@@ -205,6 +205,108 @@ enum SonyANCLayout: Equatable {
     }
 }
 
+// MARK: - Button controls
+
+/// What a single earbud's button/touch panel does (WF-1000XM4/XM5, WF-C700N,
+/// LinkBuds S, and probably WF-C510).
+enum EarbudButtonFunction: String, CaseIterable, Identifiable, Equatable {
+    case ambientSoundControl
+    case playback
+    case volume
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ambientSoundControl: return "Sound Mode"
+        case .playback: return "Playback"
+        case .volume: return "Volume"
+        case .off: return "Off"
+        }
+    }
+
+    /// Byte for this function. Ambient sound control is `0x00`, or `0x35`
+    /// on models with wind-noise reduction; `ambientCode` is the one the
+    /// headset itself reported.
+    func code(ambientCode: UInt8) -> UInt8 {
+        switch self {
+        case .ambientSoundControl: return ambientCode
+        case .playback: return 0x20
+        case .volume: return 0x10
+        case .off: return 0xFF
+        }
+    }
+
+    init?(code: UInt8) {
+        switch code {
+        case 0x00, 0x35: self = .ambientSoundControl
+        case 0x20: self = .playback
+        case 0x10: self = .volume
+        case 0xFF: self = .off
+        default: return nil
+        }
+    }
+}
+
+struct ButtonAssignment: Equatable {
+    var left: EarbudButtonFunction
+    var right: EarbudButtonFunction
+}
+
+/// Which sound modes the headset's ambient-sound button steps through (v2).
+enum AmbientButtonCycle: UInt8, CaseIterable, Identifiable, Equatable {
+    case noiseCancellingAmbientOff = 0x01
+    case noiseCancellingAmbient = 0x02
+    case noiseCancellingOff = 0x03
+    case ambientOff = 0x04
+
+    var id: UInt8 { rawValue }
+
+    var title: String {
+        switch self {
+        case .noiseCancellingAmbientOff: return "NC → Ambient → Off"
+        case .noiseCancellingAmbient: return "NC ↔ Ambient"
+        case .noiseCancellingOff: return "NC ↔ Off"
+        case .ambientOff: return "Ambient ↔ Off"
+        }
+    }
+}
+
+// MARK: - Multipoint (paired source devices)
+
+/// A phone, computer or tablet the headset is paired with.
+struct PairedDevice: Equatable, Identifiable {
+    /// "AA:BB:CC:DD:EE:FF", as the headset reports it.
+    var address: String
+    var name: String
+    var isConnected: Bool
+    /// The device audio is currently coming from.
+    var isPlaying: Bool
+
+    var id: String { address }
+
+    /// Compares Bluetooth addresses written as `aa-bb-…` or `AA:BB:…`.
+    static func normalizedAddress(_ address: String) -> String {
+        address.uppercased().replacingOccurrences(of: "-", with: ":")
+    }
+}
+
+/// The two forms of Sony's paired-device list (T2 "peripheral" commands).
+enum PairedDeviceListKind: UInt8, Equatable {
+    /// `PAIRING_DEVICE_MANAGEMENT_CLASSIC_BT`.
+    case classic = 0x00
+    /// `PAIRING_DEVICE_MANAGEMENT_WITH_BLUETOOTH_CLASS_OF_DEVICE`: each
+    /// entry also carries a 3-byte Class of Device.
+    case withClassOfDevice = 0x02
+}
+
+enum PeripheralAction: UInt8, Equatable {
+    case disconnect = 0x00
+    case connect = 0x01
+    case unpair = 0x02
+}
+
 // MARK: - Payload type codes
 
 enum MDRPayload {
@@ -237,6 +339,28 @@ enum MDRPayload {
     static let systemReply: UInt8 = 0xF7
     static let systemSet: UInt8 = 0xF8
     static let systemNotify: UInt8 = 0xF9
+
+    /// v1 touch sensor (`D2` sub-command).
+    static let generalSettingGet: UInt8 = 0xD6
+    static let generalSettingReply: UInt8 = 0xD7
+    static let generalSettingSet: UInt8 = 0xD8
+    static let generalSettingNotify: UInt8 = 0xD9
+
+    /// v2 ambient-sound button cycle. (On v1 these codes are Speak-to-Chat
+    /// settings, so decode them only on v2.)
+    static let ambientButtonGet: UInt8 = 0xFA
+    static let ambientButtonReply: UInt8 = 0xFB
+    static let ambientButtonSet: UInt8 = 0xFC
+    static let ambientButtonNotify: UInt8 = 0xFD
+
+    // Command table 2 (frame type 0x0E): paired-device management.
+    static let peripheralGetParam: UInt8 = 0x36
+    static let peripheralReplyParam: UInt8 = 0x37
+    static let peripheralNotifyParam: UInt8 = 0x39
+    static let peripheralSetExtendedParam: UInt8 = 0x3C
+    static let peripheralNotifyExtendedParam: UInt8 = 0x3D
+    /// Inquired type of the "play audio from this device" command.
+    static let peripheralSourceSwitch: UInt8 = 0x01
 }
 
 // MARK: - Command builders
@@ -351,6 +475,63 @@ enum SonyCommand {
     static func equalizerRequest(version: SonyProtocolVersion) -> [UInt8] {
         [MDRPayload.equalizerGet, version == .v1 ? 0x01 : 0x00]
     }
+
+    // MARK: Button controls
+
+    static func buttonFunctionsRequest(version: SonyProtocolVersion) -> [UInt8] {
+        [MDRPayload.systemGet, version == .v1 ? 0x06 : 0x03]
+    }
+
+    static func setButtonFunctions(_ assignment: ButtonAssignment, ambientCode: UInt8,
+                                   version: SonyProtocolVersion) -> [UInt8] {
+        [MDRPayload.systemSet, version == .v1 ? 0x06 : 0x03, 0x02,
+         assignment.left.code(ambientCode: ambientCode),
+         assignment.right.code(ambientCode: ambientCode)]
+    }
+
+    /// v2 only.
+    static func ambientButtonCycleRequest() -> [UInt8] {
+        [MDRPayload.ambientButtonGet, 0x03]
+    }
+
+    /// v2 only. `variant` is `0x00` or `0x35` depending on the model; use the
+    /// one the headset reported.
+    static func setAmbientButtonCycle(_ cycle: AmbientButtonCycle, variant: UInt8) -> [UInt8] {
+        [MDRPayload.ambientButtonSet, 0x03, 0x01, variant, 0x01, 0x00, cycle.rawValue]
+    }
+
+    /// v1 only (e.g. WH-1000XM3/XM4 touch panel).
+    static func touchSensorRequest() -> [UInt8] {
+        [MDRPayload.generalSettingGet, 0xD2]
+    }
+
+    static func setTouchSensor(_ enabled: Bool) -> [UInt8] {
+        [MDRPayload.generalSettingSet, 0xD2, 0x01, enabled ? 0x01 : 0x00]
+    }
+
+    // MARK: Multipoint (send with frame type 0x0E)
+
+    static func pairedDevicesRequest(_ kind: PairedDeviceListKind) -> [UInt8] {
+        [MDRPayload.peripheralGetParam, kind.rawValue]
+    }
+
+    static func peripheralAction(_ action: PeripheralAction, address: String,
+                                 kind: PairedDeviceListKind) -> [UInt8]? {
+        guard let mac = addressBytes(address) else { return nil }
+        return [MDRPayload.peripheralSetExtendedParam, kind.rawValue, action.rawValue] + mac
+    }
+
+    /// Makes `address` the device audio plays from.
+    static func switchPlaybackSource(to address: String) -> [UInt8]? {
+        guard let mac = addressBytes(address) else { return nil }
+        return [MDRPayload.peripheralSetExtendedParam, MDRPayload.peripheralSourceSwitch] + mac
+    }
+
+    /// The headset wants the 17-character ASCII form "AA:BB:CC:DD:EE:FF".
+    private static func addressBytes(_ address: String) -> [UInt8]? {
+        let bytes = Array(PairedDevice.normalizedAddress(address).utf8)
+        return bytes.count == 17 ? bytes : nil
+    }
 }
 
 // MARK: - Reply decoding
@@ -364,13 +545,34 @@ enum SonyDeviceEvent: Equatable {
     case upscaling(Bool)
     case speakToChat(Bool)
     case equalizer(SonyEQPreset)
+    /// `ambientCode` is the byte the headset uses for "sound mode" (0x00/0x35),
+    /// nil if neither side is set to it.
+    case buttonFunctions(ButtonAssignment, ambientCode: UInt8?)
+    case ambientButtonCycle(AmbientButtonCycle, variant: UInt8)
+    case touchSensor(Bool)
+    case pairedDevices([PairedDevice], kind: PairedDeviceListKind)
+    case peripheralResult(PeripheralOutcome)
+}
+
+/// How a connect / disconnect / forget / switch-source request ended.
+enum PeripheralOutcome: Equatable {
+    case succeeded(address: String)
+    case inProgress
+    case failed(String)
 }
 
 enum SonyPayloadDecoder {
     /// Decodes a command payload. `version` is nil until the Init reply is seen.
+    /// `dataType` is the frame type: command table 1 (0x0C) and table 2 (0x0E)
+    /// reuse the same codes for different things.
     /// Returns nil for payloads this app does not use.
-    static func decode(_ p: [UInt8], version: SonyProtocolVersion?) -> SonyDeviceEvent? {
+    static func decode(_ p: [UInt8], version: SonyProtocolVersion?,
+                       dataType: UInt8 = MDRDataType.command1.rawValue) -> SonyDeviceEvent? {
         guard let code = p.first else { return nil }
+
+        if dataType == MDRDataType.command2.rawValue {
+            return version == nil ? nil : decodeTable2(p)
+        }
 
         if code == MDRPayload.initReply {
             switch p.count {
@@ -395,7 +597,23 @@ enum SonyPayloadDecoder {
         case MDRPayload.systemReply, MDRPayload.systemNotify:
             if version == .v1, p.count == 4, p[1] == 0x05, p[2] == 0x01 { return .speakToChat(p[3] != 0) }
             if version == .v2, p.count >= 3, p[1] == 0x0C { return .speakToChat(p[2] == 0x00) }
+            // Button functions: [code, 06 (v1) | 03 (v2), 02, left, right]
+            if p.count == 5, p[1] == (version == .v1 ? 0x06 : 0x03), p[2] == 0x02,
+               let left = EarbudButtonFunction(code: p[3]), let right = EarbudButtonFunction(code: p[4]) {
+                let sides = [p[3], p[4]]
+                let ambientCode: UInt8? = sides.contains(0x35) ? 0x35 : (sides.contains(0x00) ? 0x00 : nil)
+                return .buttonFunctions(ButtonAssignment(left: left, right: right), ambientCode: ambientCode)
+            }
             return nil
+        case MDRPayload.ambientButtonReply, MDRPayload.ambientButtonNotify:
+            // [code, 03, 01, 00|35, 01, 00, mode]; v1 uses these codes for something else.
+            guard version == .v2, p.count == 7, p[1] == 0x03, p[2] == 0x01,
+                  p[3] == 0x00 || p[3] == 0x35, p[4] == 0x01, p[5] == 0x00,
+                  let cycle = AmbientButtonCycle(rawValue: p[6]) else { return nil }
+            return .ambientButtonCycle(cycle, variant: p[3])
+        case MDRPayload.generalSettingReply, MDRPayload.generalSettingNotify:
+            guard version == .v1, p.count == 4, p[1] == 0xD2, p[2] == 0x01, p[3] <= 0x01 else { return nil }
+            return .touchSensor(p[3] == 0x01)
         case MDRPayload.equalizerReply, MDRPayload.equalizerNotify:
             guard p.count >= 3, let preset = SonyEQPreset(rawValue: p[2]) else { return nil }
             return .equalizer(preset)
@@ -459,5 +677,78 @@ enum SonyPayloadDecoder {
         let i = hasWindByte ? 6 : 5
         return .soundMode(mode, focusOnVoice: p[i] != 0, ambientLevel: Int(p[i + 1]),
                           layout: .v2(subcode: p[1], hasWindByte: hasWindByte))
+    }
+
+    // MARK: Command table 2
+
+    private static func decodeTable2(_ p: [UInt8]) -> SonyDeviceEvent? {
+        guard p.count >= 2 else { return nil }
+        switch p[0] {
+        case MDRPayload.peripheralReplyParam, MDRPayload.peripheralNotifyParam:
+            guard let kind = PairedDeviceListKind(rawValue: p[1]) else { return nil }
+            return decodePairedDevices(p, kind: kind)
+        case MDRPayload.peripheralNotifyExtendedParam:
+            return decodePeripheralResult(p)
+        default:
+            return nil
+        }
+    }
+
+    /// `[37|39, kind, count, {MAC×17, connectedStatus, [CoD×3], nameLen, name}×count, playbackDevice]`
+    private static func decodePairedDevices(_ p: [UInt8], kind: PairedDeviceListKind) -> SonyDeviceEvent? {
+        guard p.count >= 3 else { return nil }
+        let count = Int(p[2])
+        var i = 3
+        var entries: [(address: String, status: UInt8, name: String)] = []
+        for _ in 0..<count {
+            guard i + 18 <= p.count,
+                  let address = String(bytes: p[i..<i + 17], encoding: .ascii) else { return nil }
+            let connected = p[i + 17]
+            i += 18
+            if kind == .withClassOfDevice { i += 3 }
+            guard i < p.count else { return nil }
+            let nameLength = Int(p[i])
+            i += 1
+            guard i + nameLength <= p.count else { return nil }
+            let name = String(decoding: p[i..<i + nameLength], as: UTF8.self)
+            i += nameLength
+            entries.append((address, connected, name))
+        }
+        guard i < p.count else { return nil }
+        let playback = p[i]
+        let devices = entries.map {
+            PairedDevice(address: $0.address,
+                         name: $0.name.isEmpty ? $0.address : $0.name,
+                         isConnected: $0.status != 0,
+                         isPlaying: $0.status != 0 && $0.status == playback)
+        }
+        return .pairedDevices(devices, kind: kind)
+    }
+
+    private static func decodePeripheralResult(_ p: [UInt8]) -> SonyDeviceEvent? {
+        if p[1] == MDRPayload.peripheralSourceSwitch {
+            // [3D, 01, result, MAC×17]
+            guard p.count == 20 else { return nil }
+            let address = String(decoding: p[3..<20], as: UTF8.self)
+            switch p[2] {
+            case 0x00: return .peripheralResult(.succeeded(address: address))
+            case 0x02: return .peripheralResult(.failed("Can't switch during a call."))
+            case 0x03: return .peripheralResult(.failed("That device isn't playing audio over Bluetooth."))
+            case 0x04: return .peripheralResult(.failed("The voice assistant is active."))
+            default: return .peripheralResult(.failed("The headset couldn't switch devices."))
+            }
+        }
+        // [3D, kind, action, result, MAC×17]; result: high nibble = action,
+        // low nibble 0 success / 1 error / 2 in progress / 3 busy.
+        guard PairedDeviceListKind(rawValue: p[1]) != nil, p.count == 21 else { return nil }
+        let address = String(decoding: p[4..<21], as: UTF8.self)
+        switch p[3] & 0x0F {
+        case 0x00: return .peripheralResult(.succeeded(address: address))
+        case 0x02: return .peripheralResult(.inProgress)
+        case 0x03: return .peripheralResult(.failed("The headset is busy. Try again in a moment."))
+        default:
+            let verb = ["disconnect", "connect", "forget"][Int(min(p[2], 2))]
+            return .peripheralResult(.failed("The headset couldn't \(verb) that device."))
+        }
     }
 }

@@ -77,6 +77,20 @@ struct SonyDeviceStatus: Equatable {
     var supportsSpeakToChat: Bool?
     var supportsEqualizer: Bool?
 
+    // Button controls. nil = the headset hasn't answered (or doesn't have it),
+    // so the UI hides the control.
+    var buttonFunctions: ButtonAssignment?
+    var ambientButtonCycle: AmbientButtonCycle?
+    var touchSensorEnabled: Bool?
+
+    /// Multipoint: devices the headset is paired with. nil = not supported or
+    /// not answered yet.
+    var pairedDevices: [PairedDevice]?
+    /// A connect / disconnect / switch request is waiting for the headset.
+    var isChangingConnection = false
+    /// Why the last connect / disconnect / switch request failed.
+    var connectionError: String?
+
     var lastError: String?
 }
 
@@ -97,6 +111,11 @@ enum SonyIntent {
     case setUpscaling(Bool)
     case setSpeakToChat(Bool)
     case setEqualizer(SonyEQPreset)
+    case setButtonFunctions(ButtonAssignment)
+    case setAmbientButtonCycle(AmbientButtonCycle)
+    case setTouchSensor(Bool)
+    case peripheral(PeripheralAction, address: String)
+    case switchPlaybackSource(address: String)
     case refreshStatus
 
     /// Intents with the same key replace each other while queued.
@@ -106,6 +125,11 @@ enum SonyIntent {
         case .setUpscaling: return "upscaling"
         case .setSpeakToChat: return "speakToChat"
         case .setEqualizer: return "equalizer"
+        case .setButtonFunctions: return "buttons"
+        case .setAmbientButtonCycle: return "ambientButton"
+        case .setTouchSensor: return "touchSensor"
+        case .peripheral(_, let address): return "peripheral-\(PairedDevice.normalizedAddress(address))"
+        case .switchPlaybackSource: return "switchSource"
         case .refreshStatus: return "refresh"
         }
     }
@@ -126,6 +150,8 @@ final class SonyDeviceSession {
         /// Announce the connection (HUD) at the latest after this long.
         var readyTimeout: TimeInterval = 2.0
         var ackTimeout: TimeInterval = 1.0
+        /// Give up waiting for the result of a connect / switch request.
+        var peripheralTimeout: TimeInterval = 10.0
     }
 
     // MARK: Outputs
@@ -171,6 +197,15 @@ final class SonyDeviceSession {
 
     private var handshakeTimer: MDRCancellable?
     private var layoutTimer: MDRCancellable?
+    private var peripheralTimer: MDRCancellable?
+    /// Byte for "sound mode" in button assignments (0x00, or 0x35 on models
+    /// with wind-noise reduction), learned from the headset's reply.
+    private var buttonAmbientCode: UInt8 = 0x00
+    /// Byte 3 of the ambient-button-cycle command, learned from the reply.
+    private var ambientButtonVariant: UInt8 = 0x35
+    /// Which paired-device list form the headset answered (nil = unknown).
+    private var pairedListKind: PairedDeviceListKind?
+    private var lastIntentWasSourceSwitch = false
     private var featureProbeTimer: MDRCancellable?
     private var readyTimer: MDRCancellable?
     private var hasAnnouncedReady = false
@@ -257,6 +292,10 @@ final class SonyDeviceSession {
         handshakeTimer = nil
         featureProbeTimer?.cancel()
         featureProbeTimer = nil
+        peripheralTimer?.cancel()
+        peripheralTimer = nil
+        status.isChangingConnection = false
+        lastIntentWasSourceSwitch = false
         engine.reset()
         unacknowledgedSoundModeSets = 0
         if soundModeAwaitingLayout {
@@ -331,6 +370,57 @@ final class SonyDeviceSession {
         perform(.setEqualizer(preset))
     }
 
+    // MARK: Button controls
+
+    func setButtonFunctions(_ assignment: ButtonAssignment) {
+        guard status.buttonFunctions != nil else { return }
+        trace("user: buttons L=\(assignment.left.rawValue) R=\(assignment.right.rawValue)")
+        status.buttonFunctions = assignment
+        perform(.setButtonFunctions(assignment))
+    }
+
+    func setAmbientButtonCycle(_ cycle: AmbientButtonCycle) {
+        guard status.ambientButtonCycle != nil else { return }
+        status.ambientButtonCycle = cycle
+        perform(.setAmbientButtonCycle(cycle))
+    }
+
+    func setTouchSensor(_ enabled: Bool) {
+        guard status.touchSensorEnabled != nil else { return }
+        status.touchSensorEnabled = enabled
+        perform(.setTouchSensor(enabled))
+    }
+
+    // MARK: Multipoint
+
+    /// This Mac's Bluetooth address, to mark it in the paired-device list.
+    var localAddress: String?
+
+    func isLocalDevice(_ device: PairedDevice) -> Bool {
+        guard let local = localAddress else { return false }
+        return PairedDevice.normalizedAddress(local) == PairedDevice.normalizedAddress(device.address)
+    }
+
+    func connectPairedDevice(_ address: String) { peripheral(.connect, address) }
+    func disconnectPairedDevice(_ address: String) { peripheral(.disconnect, address) }
+    func forgetPairedDevice(_ address: String) { peripheral(.unpair, address) }
+
+    func switchPlaybackSource(to address: String) {
+        guard status.pairedDevices != nil else { return }
+        trace("user: play audio from \(address)")
+        status.connectionError = nil
+        status.isChangingConnection = true
+        perform(.switchPlaybackSource(address: address))
+    }
+
+    private func peripheral(_ action: PeripheralAction, _ address: String) {
+        guard status.pairedDevices != nil else { return }
+        trace("user: \(action) \(address)")
+        status.connectionError = nil
+        status.isChangingConnection = true
+        perform(.peripheral(action, address: address))
+    }
+
     var diagnosticsSummary: String {
         "Protocol: \(status.protocolVersion?.rawValue ?? "unknown")"
             + "  ANC layout: \(ancLayout.map { "\($0)" } ?? "unknown")"
@@ -374,6 +464,29 @@ final class SonyDeviceSession {
             engine.send(SonyCommand.setSpeakToChat(enabled, version: version))
         case .setEqualizer(let preset):
             engine.send(SonyCommand.setEqualizerPreset(preset, version: version))
+        case .setButtonFunctions(let assignment):
+            engine.send(SonyCommand.setButtonFunctions(assignment, ambientCode: buttonAmbientCode,
+                                                       version: version))
+        case .setAmbientButtonCycle(let cycle):
+            engine.send(SonyCommand.setAmbientButtonCycle(cycle, variant: ambientButtonVariant))
+        case .setTouchSensor(let enabled):
+            engine.send(SonyCommand.setTouchSensor(enabled))
+        case let .peripheral(action, address):
+            guard let payload = SonyCommand.peripheralAction(action, address: address,
+                                                             kind: pairedListKind ?? .classic) else {
+                status.isChangingConnection = false
+                return
+            }
+            engine.send(payload, type: .command2)
+            schedulePeripheralTimeout()
+        case .switchPlaybackSource(let address):
+            guard let payload = SonyCommand.switchPlaybackSource(to: address) else {
+                status.isChangingConnection = false
+                return
+            }
+            lastIntentWasSourceSwitch = true
+            engine.send(payload, type: .command2)
+            schedulePeripheralTimeout()
         case .refreshStatus:
             sendStatusQueries(version: version)
         }
@@ -442,6 +555,26 @@ final class SonyDeviceSession {
         engine.send(SonyCommand.upscalingRequest(version: version))
         engine.send(SonyCommand.speakToChatRequest(version: version))
         engine.send(SonyCommand.equalizerRequest(version: version))
+
+        // Button controls. Headsets ignore queries for what they lack.
+        if !formConfirmed || status.form == .earbuds || status.buttonFunctions != nil {
+            engine.send(SonyCommand.buttonFunctionsRequest(version: version))
+        }
+        switch version {
+        case .v1: engine.send(SonyCommand.touchSensorRequest())
+        case .v2:
+            if status.soundControl == .noiseCancellingAndAmbient {
+                engine.send(SonyCommand.ambientButtonCycleRequest())
+            }
+        }
+
+        // Multipoint (command table 2).
+        if let kind = pairedListKind {
+            engine.send(SonyCommand.pairedDevicesRequest(kind), type: .command2)
+        } else {
+            engine.send(SonyCommand.pairedDevicesRequest(.withClassOfDevice), type: .command2)
+            engine.send(SonyCommand.pairedDevicesRequest(.classic), type: .command2)
+        }
         scheduleFeatureProbeTimeout()
     }
 
@@ -496,7 +629,8 @@ final class SonyDeviceSession {
     // MARK: Incoming
 
     private func handle(_ frame: MDRFrame) {
-        guard let event = SonyPayloadDecoder.decode(frame.payload, version: status.protocolVersion) else {
+        guard let event = SonyPayloadDecoder.decode(frame.payload, version: status.protocolVersion,
+                                                    dataType: frame.dataType) else {
             trace("   not decoded: \(Self.hex(frame.payload))")
             return
         }
@@ -557,6 +691,72 @@ final class SonyDeviceSession {
         case .equalizer(let preset):
             status.supportsEqualizer = true
             status.equalizerPreset = preset
+
+        case let .buttonFunctions(assignment, ambientCode):
+            buttonAmbientCode = ambientCode ?? buttonAmbientCodeGuess()
+            status.buttonFunctions = assignment
+
+        case let .ambientButtonCycle(cycle, variant):
+            ambientButtonVariant = variant
+            status.ambientButtonCycle = cycle
+
+        case .touchSensor(let enabled):
+            status.touchSensorEnabled = enabled
+
+        case let .pairedDevices(devices, kind):
+            if pairedListKind == nil { trace("paired-device list form: \(kind)") }
+            pairedListKind = kind
+            status.pairedDevices = devices
+
+        case .peripheralResult(let outcome):
+            handlePeripheralOutcome(outcome)
+        }
+    }
+
+    /// A reply that only shows non-ambient functions doesn't reveal the
+    /// model's ambient code; fall back to what its sound-control layout implies.
+    private func buttonAmbientCodeGuess() -> UInt8 {
+        switch ancLayout {
+        case .v2(_, true)?: return 0x35
+        default: return buttonAmbientCode
+        }
+    }
+
+    private func handlePeripheralOutcome(_ outcome: PeripheralOutcome) {
+        switch outcome {
+        case .inProgress:
+            return
+        case .succeeded(let address):
+            peripheralTimer?.cancel()
+            status.isChangingConnection = false
+            if var devices = status.pairedDevices, lastIntentWasSourceSwitch {
+                for i in devices.indices {
+                    devices[i].isPlaying = PairedDevice.normalizedAddress(devices[i].address)
+                        == PairedDevice.normalizedAddress(address)
+                }
+                status.pairedDevices = devices
+            }
+        case .failed(let message):
+            peripheralTimer?.cancel()
+            status.isChangingConnection = false
+            status.connectionError = message
+        }
+        lastIntentWasSourceSwitch = false
+        // The headset normally sends the new list itself; ask anyway.
+        if let kind = pairedListKind {
+            engine.send(SonyCommand.pairedDevicesRequest(kind), type: .command2)
+        }
+    }
+
+    private func schedulePeripheralTimeout() {
+        peripheralTimer?.cancel()
+        peripheralTimer = scheduler.schedule(after: timing.peripheralTimeout) { [weak self] in
+            guard let self = self, self.status.isChangingConnection else { return }
+            self.status.isChangingConnection = false
+            self.lastIntentWasSourceSwitch = false
+            if let kind = self.pairedListKind {
+                self.engine.send(SonyCommand.pairedDevicesRequest(kind), type: .command2)
+            }
         }
     }
 
@@ -602,6 +802,7 @@ final class SonyDeviceSession {
         handshakeTimer?.cancel()
         layoutTimer?.cancel()
         featureProbeTimer?.cancel()
+        peripheralTimer?.cancel()
     }
 
     private func trace(_ message: String) {

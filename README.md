@@ -3,6 +3,8 @@
 A menu-bar-only macOS 13+ companion for Sony headphones (WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C510/C700N, LinkBuds, WH-CH720N) with an AirPods-style experience:
 
 - Menu bar popover with Noise Cancelling / Ambient / Off pills, ambient level and Focus on Voice, EQ preset, DSEE Extreme and Speak-to-Chat
+- Button controls: what each earbud's button does, which modes the sound-mode button cycles through, touch panel on/off (shown only on models that report them)
+- Multipoint: lists the phones and computers the headset is paired with, and lets you connect, disconnect or switch which one plays audio (models with multipoint)
 - Floating HUD banner when the headset connects (battery ring, %, sound mode) that dismisses itself after 3 s
 - **⌥⌘A** cycles Noise Cancelling → Ambient → Off and shows the HUD
 - Fully local: Bluetooth Classic RFCOMM only, no network, no accounts
@@ -52,7 +54,8 @@ Tests/SonyAirPodsMacTests/   protocol + session tests, FakeSonyHeadset (TestSupp
 
 ## Model differences
 
-- **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the popover hides the Noise Cancelling pill and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode section is hidden.
+- **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the popover hides the Noise Cancelling pill and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode section is hidden. Ambient-only models use their own ANC sub-commands (`0x22` with level, `0x21` on/off), and an unlisted model that answers on one of them is switched to ambient-only automatically.
+- **Button controls and multipoint:** probed, not looked up. A control or the device list appears only if the headset answers the query.
 - **Earbud batteries:** flagship earbuds answer the L/R query `22 09`, budget ones (WF-C500/C510/C700N) only `22 01`. v2 earbuds are asked with both. Over-ear vs earbuds is guessed from the name, then settled by which battery replies arrive.
 - **DSEE, Speak-to-Chat, EQ:** a control is hidden if the headset doesn't answer its query within 4 s.
 - To report a misbehaving model: **⋯ → Copy Diagnostics** in the popover copies a packet trace.
@@ -72,6 +75,17 @@ The byte layouts were checked against two open-source implementations of Sony's 
 | DSEE | `E8 01 <on>` | v1 `E8 02 00 <on>`, v2 `E8 01 <on>` |
 | Speak-to-Chat | `F8 04 <on> 00` (on v1, `F8 04` is **auto power-off**) | v1 `F8 05 01 <on>`, v2 `F8 0C <on ? 00 : 01> 01` |
 
-The EQ preset command (`58 <01 v1 / 00 v2> <preset> 00`) wasn't in the spec. It was added from the same sources.
+These commands weren't in the spec. They were added from the same sources, plus mos9527/SonyHeadphonesClient (libmdr) for ambient-only sound control and multipoint:
+
+| Function | Bytes |
+|---|---|
+| EQ preset | `58 <01 v1 / 00 v2> <preset> 00` |
+| Ambient-only sound control (v2) | get `66 22`/`66 21`; set `68 <22\|21> 01 <on> <voice> <level \| on>` |
+| Earbud button functions | v1 `F8 06 02 <L> <R>`, v2 `F8 03 02 <L> <R>`; get `F6 06`/`F6 03`. Off `FF`, sound mode `00` (`35` on wind-noise models), playback `20`, volume `10` |
+| Sound-mode button cycle (v2) | `FC 03 01 <00\|35> 01 00 <1 NC/Amb/Off, 2 NC/Amb, 3 NC/Off, 4 Amb/Off>`; get `FA 03` |
+| Touch panel (v1) | `D8 D2 01 <on>`; get `D6 D2` |
+| Paired devices (frame type `0E`) | get `36 <00\|02>`; reply `37`/notify `39`: `kind, count, {MAC×17 ASCII, connected, [CoD×3 if kind 02], nameLen, name}…, playbackDevice` |
+| Connect / disconnect / forget | `3C <kind> <01\|00\|02> <MAC×17>`; result notify `3D <kind> <action> <result> <MAC>` |
+| Play audio from device | `3C 01 <MAC×17>`; result notify `3D 01 <result> <MAC>` |
 
 Not yet confirmed on real hardware: these layouts are reverse-engineered by those projects, and this app hasn't been run against each model. The v2 Speak-to-Chat flag inversion is flagged as uncertain upstream. Check `SonyCommandDefinitions.swift` first if a model misbehaves.
