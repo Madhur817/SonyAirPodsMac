@@ -67,7 +67,7 @@ final class HeadsetDiscovery: NSObject {
     private static let audioVideoMajorClass: BluetoothDeviceClassMajor = 0x04
 
     /// The brands the app starts a driver for.
-    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing, .soundcore]
+    static let enabledBrands: Set<HeadsetBrand> = [.sony, .oppoFamily, .nothing, .soundcore, .samsung]
 
     /// Which protocol `device` speaks, or nil if it isn't a headset we support.
     static func match(_ device: IOBluetoothDevice) -> HeadsetBrandDetector.Match? {
@@ -83,13 +83,16 @@ final class HeadsetDiscovery: NSObject {
     }
 
     /// The control-service UUIDs the detector knows that the device's cached
-    /// SDP records list, plus Soundcore's model-specific ones.
+    /// SDP records list, plus Soundcore's model-specific ones and Samsung's
+    /// device-id (and legacy) services.
     static func cachedServiceUUIDs(of device: IOBluetoothDevice) -> [String] {
         let known = HeadsetBrandDetector.knownServiceUUIDs.filter { uuid in
             guard let sdp = RFCOMMTransport.sdpUUID(uuid) else { return false }
             return device.getServiceRecord(for: sdp) != nil
         }
-        return known + serviceClassUUIDs(of: device).filter(SoundcoreProtocol.isVendorServiceUUID)
+        return known + serviceClassUUIDs(of: device).filter {
+            SoundcoreProtocol.isVendorServiceUUID($0) || SamsungProtocol.isDetectionUUID($0)
+        }
     }
 
     /// What a Soundcore driver should try: its vendor services in the cached

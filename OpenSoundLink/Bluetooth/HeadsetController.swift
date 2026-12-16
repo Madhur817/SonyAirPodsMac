@@ -300,6 +300,18 @@ final class HeadsetController: NSObject {
                 missingMessage: "These earbuds don't expose the Nothing X control service.",
                 noAnswerMessage: "The earbuds didn't answer. If Nothing X is open on your phone, close it."))
             startDriver(NothingDeviceSession(deviceName: name, transport: transport, timing: .live), transport: transport)
+        case .samsung:
+            // Buds2 and later: Samsung's service; Buds+, Live and Pro: plain SPP.
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: SamsungProtocol.serviceCandidates,
+                name: "Samsung",
+                missingMessage: "These earbuds don't expose the Galaxy Buds control service.",
+                noAnswerMessage: "The earbuds didn't answer. If Galaxy Wearable is open on your phone, close it."))
+            let driver = SamsungDeviceSession(deviceName: name,
+                                              serviceUUIDs: HeadsetDiscovery.cachedServiceUUIDs(of: newDevice),
+                                              transport: transport, timing: .live)
+            driver.onSilentLink = { [weak transport] in transport?.tryNextService() }
+            startDriver(driver, transport: transport)
         case .soundcore:
             // The vendor service's UUID ends in a model suffix, so it's read
             // from the device's SDP records (again after a query).

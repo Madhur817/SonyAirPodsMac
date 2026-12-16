@@ -9,7 +9,8 @@
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
 //  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
-//  (Brands/Nothing) and Soundcore (Brands/Soundcore) implement it; the app's
+//  (Brands/Nothing), Soundcore (Brands/Soundcore) and Samsung Galaxy Buds
+//  (Brands/Samsung) implement it; the app's
 //  HeadsetController runs whichever the connected device needs.
 //
 //  Foundation-only: built by the `HeadsetCore` SwiftPM target and tested on
@@ -30,6 +31,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case soundcore
     /// Nothing and its CMF sub-brand (the Nothing X protocol).
     case nothing
+    /// Samsung Galaxy Buds.
+    case samsung
 
     var displayName: String {
         switch self {
@@ -37,6 +40,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .oppoFamily: return "OPPO, OnePlus, realme"
         case .soundcore: return "Soundcore"
         case .nothing: return "Nothing, CMF"
+        case .samsung: return "Samsung"
         }
     }
 }
@@ -466,7 +470,7 @@ enum HeadsetBrandDetector {
     /// Every control-service UUID a rule below looks for, so the app knows
     /// which cached SDP records to check. Add a new brand's here too.
     static var knownServiceUUIDs: [String] {
-        sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID]
+        sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID, SamsungProtocol.serviceUUID]
     }
 
     static func detect(_ device: HeadsetDeviceInfo) -> Match? {
@@ -485,6 +489,9 @@ enum HeadsetBrandDetector {
         if uuids.contains(NothingProtocol.serviceUUID) {
             return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
         }
+        if let uuid = SamsungProtocol.detectionEvidence(in: uuids) {
+            return Match(brand: .samsung, evidence: .serviceUUID(uuid))
+        }
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
@@ -501,6 +508,9 @@ enum HeadsetBrandDetector {
         }
         if NothingProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .nothing, evidence: .name)
+        }
+        if SamsungProtocol.nameLooksLikeGalaxyBuds(device.name), !uuids.contains(SamsungProtocol.legacyServiceUUID) {
+            return Match(brand: .samsung, evidence: .name)
         }
         return nil
     }

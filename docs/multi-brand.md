@@ -2,13 +2,14 @@
 
 OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`) and the Anker Soundcore driver (`Brands/Soundcore/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing and Soundcore drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`) and the Samsung Galaxy Buds driver (`Brands/Samsung/`) for earbuds the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore and Samsung drivers haven't been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Research, this design, the OPPO / OnePlus / realme core with tests | done |
 | 1b | The Nothing / CMF core with tests ([section 1b](#1b-research-nothing-and-cmf)) | done |
 | 1c | The Soundcore core with tests ([section 1c](#1c-research-anker-soundcore)) | done |
+| 1d | The Samsung Galaxy Buds driver with tests, wired in ([section 1d](#1d-research-samsung-galaxy-buds)) | done |
 | 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO, Nothing and Soundcore drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
@@ -255,13 +256,110 @@ No `HeadsetDriver` capability fields were added: the brand case `.soundcore` and
 
 ---
 
+## 1d. Research: Samsung Galaxy Buds
+
+Samsung's Galaxy Buds speak one RFCOMM protocol, the one the Galaxy Wearable app uses, in two framings: the 2019 Galaxy Buds have their own, and every model since the Buds+ shares the other. The core is in `OpenSoundLink/Brands/Samsung/`, wired into the app like the others.
+
+### Sources
+
+All checked on 2026-12-16 from GitHub (Codeberg was not reachable from the research machine).
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) `GalaxyBudsClient/Message/`, `Model/` (commit `591e724`) | GPL-3.0 | The most complete client, from decompiling the vendor app: framing, CRC, message ids, a feature table and the service UUID per model, the status decoders, the device ids, and the writes. `GalaxyBudsClient.Tests/TestData/ExtendedStatusUpdate/` has an extended status captured from 8 models (Buds, Buds+, Live, Pro, Buds2, Buds2 Pro, FE, Buds4 Pro), with the decoded values its tests expect |
+| [BudsLink](https://github.com/maniacx/BudsLink) `src/lib/devices/galaxyBuds/` (commit `9c527ef`) | GPL-3.0 | An independent client: the same ids and layouts, the status request (an empty `0x61`), the device-id service UUID decoded per model, plain SPP for every model since the Buds+ |
+| [QuickBuds](https://github.com/spizganed/QuickBuds) `docs/SAMSUNG-PROTOCOL.md` (commit `da2cb83`) | GPL-3.0 | A port of GalaxyBudsClient with the open doubts listed; it decodes all 8 captures. Untested on hardware |
+| [Gadgetbridge](https://github.com/Freeyourgadget/Gadgetbridge) `service/devices/galaxy_buds/` (GitHub mirror, snapshot of 2024-12-22) | AGPL-3.0, documentation only | An independent implementation of both framings, the CRC, the battery offsets in `0x60` and `0x61`, and the writes `0x78`, `0x80`, `0x83`, `0x86`, `0x90`, `0x98` |
+
+GalaxyBudsClient is GPL-3.0, so the core is ported from it with attribution: each file header credits it, and README credits it. The other three were cross-checks. Every capture was checked in Python (CRC, size, and each field the core reads against GalaxyBudsClient's expected values), and the unit tests decode the same frames. The letters C (GalaxyBudsClient), L (BudsLink), Q (QuickBuds), G (Gadgetbridge) and X (a capture) mark the sources that agree, as in `SamsungCommands.swift`.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM.** One long-lived channel; the buds push their status at any time.
+- The services, which the sources don't fully agree on:
+  - Buds2 and later: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (C, Q). Gadgetbridge opens plain SPP on Buds2 and Buds2 Pro, and BudsLink on every model since the Buds+.
+  - Buds+, Buds Live, Buds Pro: plain SPP `00001101-…` (C, G, L).
+  - Galaxy Buds (2019): `00001102-0000-1000-8000-00805F9B34FD` (C, G, L). Note the `34FD`: it is not on the Bluetooth base UUID.
+
+  The transport tries `2E73A4AD…` first and plain SPP only when the buds don't list it (the rule `RFCOMMTransport` applies to every brand). A link that stays silent for 8 s moves on to the next service (`onSilentLink`, as for OPPO), so a Buds2 that turns out to talk only on SPP still connects.
+- **Device-id service.** The buds list a service `D908AAB5-7A90-4CBE-8641-86A553DB<id>` whose last 4 hex digits are their device id (model and colour), e.g. `…0146` for a grey Buds2 Pro (C, L; GalaxyBudsClient's parse of it has a bug, BudsLink's works). It names the model even after the buds are renamed, which Buds2 and later allow. Discovery reads it from the SDP records by its prefix, like Soundcore's vendor UUID.
+- **Detection:** `2E73A4AD…` or a device-id service first, then a name that starts with "Galaxy Buds" followed by more than " (": "Galaxy Buds+ (A1B2)", "Galaxy Buds2 Pro (D3F1)". Plain SPP is never evidence. A device that lists the 2019 service isn't taken at all, and neither is the bare "Galaxy Buds (…)" name: that model's framing isn't driven. The name rule comes after Sony's, so a Sony headset never matches it.
+
+### Framing
+
+```
+FD <header u16 LE> <id> <payload> <crc u16 LE> DD      Buds+ and later
+FE <type> <size>   <id> <payload> <crc u16 LE> EE      Galaxy Buds (2019)
+```
+
+- size = 1 (id) + payload + 2 (CRC); a frame is size + 4 bytes. In the 2-byte header the size is the low 10 bits; `0x2000` marks a fragment (firmware, dumps), which the parser drops. The legacy type byte is 0 from the phone and 1 from the buds (X).
+- Header bit `0x1000`: GalaxyBudsClient sets it for a response but reads it as a request, and the captures show it set on some models' pushes and clear on others' (`0x0C00` on the Buds Pro). We send it clear, as Gadgetbridge does, and ignore it.
+- **CRC-16/XMODEM** (polynomial 0x1021, init 0, not reflected, no final XOR) over the id and the payload, low byte first (C, G, Q, X). The survey's "CRC-16/XMODEM" (section 2) is right; GalaxyBudsClient calls it `crc16_ccitt`, but its table (0, 0x1021, …) and init 0 are XMODEM. Its comment example (`61 … 13`, CRC `0F F3`) and QuickBuds' Find frame `FD 03 00 A0 EA B5 DD` are test vectors, and all 8 captures check.
+- No escaping, no sequence number and no ACK layer. The parser waits for the whole frame, takes several frames from one read, and drops a frame with a bad size, end byte or CRC, resyncing one byte later (a start byte can occur in a payload).
+
+### Messages the driver uses
+
+| Function | Phone → buds | Buds → phone | Sources |
+|---|---|---|---|
+| Extended status | empty `0x61` asks for it | `0x61`, laid out per model (below); pushed on connect and on changes | C G L Q X; request L |
+| Status | — | `0x60 <rev> <L> <R> <coupled> <main> <placement> <case> [<charging>]` | C G L Q |
+| Manager info | `0x88 01 01 22` (client type 1, Android SDK 34), once per link after the first `0x61` | — | C L (Q sends type 2) |
+| Noise control, Buds Pro and later | `0x78 <mode>`: 0 off, 1 ANC, 2 ambient, 3 adaptive | ack `0x42 78 <mode>`, push `0x77 <mode>` | C G L Q |
+| ANC level, Buds Pro and FE | `0x83 <0 low, 1 high>` | ack `0x42 83 <level>` | C G L |
+| Ambient sound, Buds+ | `0x80 <0, 1>` | push `0x81 <0, 1>` | C G L Q |
+| ANC, Buds Live | `0x98 <0, 1>` | ack `0x42 98 <v>`, push `0x9B <v>` | C G L Q |
+| EQ preset | `0x86 <id>`: 0 off, 1 Bass Boost, 2 Soft, 3 Dynamic, 4 Clear, 5 Treble Boost | ack `0x42 86 <id>` | C G Q (BudsLink's `0x56` is a slip) |
+| Touch lock, Buds+, Live, Pro | `0x90 <1 locked, 0>` | ack `0x42 90 <v>`, push `0x91 <v>` | C G L |
+| Refusal | — | `0x51 <id> <result>`, 0 = success | C Q |
+
+In the statuses, battery is 0–100 per bud and for the case; 0 or above 100 means not known (the Buds+ capture has a case of 101, the FE and Buds4 Pro ones a case of 0 while worn). Placement is a nibble per bud, high = left: 0 not connected, 1 worn, 2 out and not worn, 3 in the case, 4 in the closed case (C L Q X). Charging: bit 4 left, bit 2 right, bit 0 case (C Q; no capture shows it set).
+
+Init: wait 300 ms after the channel opens, then send the status request unless the buds already pushed their status. The first `0x61` completes the handshake; the session answers it with MANAGER_INFO, then sends queued changes. After that the buds push `0x60` on changes and `0x61` now and then; the session asks again every 5 minutes, which also keeps the channel from idling. A write is answered by an acknowledgement carrying the value in force (which may be the old one), a refusal, or the matching push; one write is in flight at a time, resent after 1 s at most twice (a write sets a value, so a resend is harmless), and an unanswered noise change is reverted. A status that arrives while a noise change is on its way is held back, as in the other drivers.
+
+### Model differences
+
+The buds don't describe themselves: the extended status puts each field at a per-model offset, and models switch noise control with different messages. So noise control, EQ, touch lock and charging come from a table (`SamsungModelCatalog`), keyed by the device id and else by the longest model name part the Bluetooth name contains ("Buds2 Pro" before "Buds2"). An id the table doesn't know means an unknown model even when the name matches one. An unknown model still gets the bud and case batteries and in-ear status, from the head every layout since the Buds+ shares (`[2]` L, `[3]` R, `[6]` placement, `[7]` case), but no charging flags and no noise, EQ or touch-lock controls.
+
+The table holds the 7 models with a captured extended status. Offsets are into the `0x61` payload, `[0]` being the revision:
+
+| Model | Device ids | Noise control (status offset) | ANC levels | EQ | Touch lock | Charging | Evidence |
+|---|---|---|---|---|---|---|---|
+| Galaxy Buds+ (SM-R175) | 0102–010A | Ambient on / off (`[8]`) | — | `[11]` | `[12]` | — | X rev 13; C G L Q |
+| Galaxy Buds Live (SM-R180) | 0116–011C | ANC on / off (`[12]`) | — | `[9]` | `[10]` | — | X rev 9; C G L Q |
+| Galaxy Buds Pro (SM-R190) | 012A–012D | Off, ANC, ambient (`[12]`) | low / high (`[24]`) | `[9]` | `[10]` | — | X rev 10; C G L Q |
+| Galaxy Buds2 (SM-R177) | 0139–0141, 3801 | Off, ANC, ambient | — | `[9]` | gesture field | `[36]` and `0x60`, from rev 10 | X rev 10; C L Q |
+| Galaxy Buds2 Pro (SM-R510) | 0145–0148 | Off, ANC, ambient | — | `[9]` | gesture field | `[43]` and `0x60`, from rev 11 | X rev 13; C L Q |
+| Galaxy Buds FE (SM-R400N) | 014A–014B | Off, ANC, ambient | low / high (`[24]`) | `[9]` | gesture field | `0x60` only | X rev 2; C L Q |
+| Galaxy Buds4 Pro (SM-R640) | 0167–0169 | Off, ANC, ambient, adaptive | — | `[9]` | none | `[43]` and `0x60` | X rev 4; C (adaptive), L Q |
+
+- **ANC levels** map to `light` (low) and `deep` (high); plain "Noise cancelling" sends only `0x78 01` and shows the level the buds last reported. A level sends `0x78 01` and then `0x83`.
+- **Adaptive** maps to the `.adaptive` mode: the buds move between ANC and ambient sound themselves. Only the Buds4 generation has it in GalaxyBudsClient's feature table; its decoder treats the Buds3 the same way, but nothing else does, so the Buds3 stay out of the table.
+- **Touch lock** is offered only where it is one byte (Buds+, Live, Pro; 1 = locked). From the Buds2 on, the lock is bit 7 of a gesture bit field (bit 7 clear = locked; X shows `0x3F` locked on the Buds2) and the write carries every gesture flag (GalaxyBudsClient's `LockTouchpadEncoder`), where Gadgetbridge still writes one byte. The Buds4 have no lock bit. The sources disagree on that write, so it waits.
+- **Charging** comes from `0x60` byte 7 on the models GalaxyBudsClient's feature table gives it, from the revision it names, and from the extended-status tail where its offset is clear. GalaxyBudsClient calls the FE tail approximate, and the FE capture has `0x1D` where it expects a bool, so the FE's tail isn't read.
+- **EQ**: the same 6 ids on every model since the Buds+. An id above 5 (custom EQ on later models) shows as "Custom".
+
+**Candidates** (same protocol, but each lacks a capture or rests on one source):
+
+- Galaxy Buds3 (SM-R530, 014D–014E) and Buds3 Pro (SM-R630, 0154–0155): GalaxyBudsClient's decoder only, no capture; whether they take adaptive (`0x78 03`) is unsettled.
+- Galaxy Buds3 FE (SM-R420, 015B–015C), Buds Core (SM-R410, 0142–0143): GalaxyBudsClient decodes them as the FE, which it calls approximate.
+- Galaxy Buds4 (SM-R540, 0163–0164): Buds4 Pro layout, no capture.
+- Galaxy Buds (2019, SM-R170, 0101): fully documented (C G L Q X) but in the legacy framing, whose parser and encoder are in the core and tested on its capture. Its status has a wear byte (left and right per GalaxyBudsClient's code, swapped in its notes), ambient sound with voice focus and an EQ in two sets. Detection excludes it until it is added.
+
+### Not in this driver
+
+Ambient sound volume (`0x84`) and the custom ambient sound (`0x82`), the Buds2-and-later touch lock and gesture switches (`0x90` with all flags), touchpad actions (`0x92`), noise controls on one earbud (`0x6F`), voice detect (`0x7A`, `0x7B`), find my earbuds (`0xA0`, `0xA1`, `0xA6`), game mode (`0x85`), 360 audio, custom EQ, firmware and serial numbers, and the time sync. All are documented in the sources above and can be added the same way: a payload, a decoder, a test and a session intent.
+
+`HeadsetDriver.swift` gained only the `.samsung` brand case, Samsung's service in `knownServiceUUIDs` and its two detection rules. No new capability fields were needed: touch lock is a `HeadsetSetting` extra (`samsung.touchLock`, a toggle on the Controls page), which scenes save like any other.
+
+---
+
 ## 2. Research: the other brands
 
 Survey of open-source work, checked by cloning each project and reading its licence file. Gadgetbridge findings come from the 2024-12 GitHub mirror.
 
 | Brand | Best open source (licence) | Transport | Framing | Documented features | macOS |
 |---|---|---|---|---|---|
-| **Samsung Galaxy Buds** | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
+| **Samsung Galaxy Buds** (core done, [1d](#1d-research-samsung-galaxy-buds)) | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
 | **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (22 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0); ear (web) (AGPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 fsn payload [crc16]`, all LE; CRC-16/MODBUS when control bit `0x20` is set (verified: [section 1b](#1b-research-nothing-and-cmf)) | Battery, ANC levels / adaptive / transparency, in-ear, EQ | IOBluetooth. Easy; core done |
 | **Anker Soundcore** (core done, [1c](#1c-research-anker-soundcore)) | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8`; the length counts the whole frame | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
 | **Huawei / Honor FreeBuds** | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
@@ -456,3 +554,15 @@ The Soundcore core is tested against simulated buds that replay state packets re
 - EQ preset writes on the Life Q30 and Life P3, including a Life P3 with only one bud connected (the state then has the second channel as `FF`).
 - Model identification: the serial prefixes (the Q30 family reports 3028 or 3029) and the vendor UUID suffix `B` + model number (seen only on the Space A40 so far).
 - Multipoint: whether a Mac and a phone can both hold the vendor channel.
+
+### Samsung Galaxy Buds
+
+The Samsung core is tested against simulated buds that start from extended statuses captured from real buds, not against real buds. Someone needs to confirm on hardware:
+
+- The connect path on macOS: which service IOBluetooth opens on each model (`2E73A4AD…` on Buds2 and later, plain SPP on Buds+, Live and Pro), whether a Buds2 or Buds2 Pro sends anything on `2E73A4AD…` (Gadgetbridge and BudsLink use SPP there), and the 8 s silent-link move to SPP.
+- That the device-id service (`D908AAB5…86A553DB<id>`) appears in the macOS SDP records, so renamed buds are still recognised.
+- The handshake: that the buds push `0x61` when the channel opens, that an empty `0x61` makes them send it again (only BudsLink does this), and that MANAGER_INFO `01 01 22` is enough. Whether the channel stays open without the 5-minute status request.
+- Noise-control writes and read-back on each table entry, the ANC level on the Buds Pro and FE, and adaptive on the Buds4 Pro. Also whether the buds always answer with an acknowledgement or a push (the Buds+ ambient write's acknowledgement carries no value in GalaxyBudsClient).
+- Charging flags in `0x60` and the extended-status tail (no capture shows a bud charging), and the case battery with the lid closed.
+- The touch lock on the Buds+, Live and Pro, and the EQ ids.
+- Multipoint: whether a Mac and a phone with Galaxy Wearable can both hold the channel.

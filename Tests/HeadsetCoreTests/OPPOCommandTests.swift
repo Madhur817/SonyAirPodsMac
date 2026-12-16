@@ -306,6 +306,6 @@ final class HeadsetBrandDetectorTests: XCTestCase {
                        .bleCompanyIdentifier(0x072F))
         XCTAssertEqual(HeadsetBrandDetector.detect(HeadsetDeviceInfo(name: "realme Buds T310"))?.brand, .oppoFamily)
         XCTAssertEqual(HeadsetBrandDetector.detect(HeadsetDeviceInfo(name: "WF-1000XM5"))?.brand, .sony)
-        XCTAssertNil(HeadsetBrandDetector.detect(HeadsetDeviceInfo(name: "Galaxy Buds2 Pro")))
+        XCTAssertEqual(HeadsetBrandDetector.detect(HeadsetDeviceInfo(name: "Galaxy Buds2 Pro"))?.brand, .samsung)
     }
 }
