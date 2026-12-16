@@ -119,6 +119,26 @@ struct SonyDeviceStatus: Equatable {
     var generalSettings: [GeneralSetting] = []
     var canPowerOff = false
 
+    // Adaptive sound, NC Optimizer, listening modes, playback, safe listening,
+    // wearing. nil = the headset didn't report it, so the UI hides it.
+    /// Automatic ambient sound (noise-adaptive headsets, ANC sub-command 0x19).
+    var adaptiveAmbient: Bool?
+    var adaptiveSensitivity: AdaptiveSensitivity?
+    var ncOptimizer: NCOptimizerState?
+    /// Modes this headset offers, `.standard` first.
+    var listeningModes: [ListeningMode]?
+    var listeningMode: ListeningMode?
+    var backgroundMusicRoom: BGMRoomSize?
+    /// Modes the headset says can't be switched on right now.
+    var unavailableListeningModes: Set<ListeningMode> = []
+    /// Why the last listening-mode change was refused.
+    var listeningModeError: String?
+    var playbackState: PlaybackState?
+    /// 0…30.
+    var volume: Int?
+    var soundPressure: SoundPressureReading?
+    var wearingStatus: WearingStatus?
+
     var lastError: String?
 }
 
@@ -157,6 +177,10 @@ enum SonyIntent {
     case setTouchSensor(Bool)
     case peripheral(PeripheralAction, address: String)
     case switchPlaybackSource(address: String)
+    case ncOptimizer(start: Bool)
+    case setListeningMode(ListeningMode, room: BGMRoomSize)
+    case setVolume(Int)
+    case playbackControl(PlaybackControl)
     case refreshStatus
 
     /// Intents with the same key replace each other while queued.
@@ -180,6 +204,11 @@ enum SonyIntent {
         case .setTouchSensor: return "touchSensor"
         case .peripheral(_, let address): return "peripheral-\(PairedDevice.normalizedAddress(address))"
         case .switchPlaybackSource: return "switchSource"
+        case .ncOptimizer: return "ncOptimizer"
+        case .setListeningMode: return "listeningMode"
+        case .setVolume: return "volume"
+        case .playbackControl(let control):
+            return control == .play || control == .pause ? "playPause" : "track"
         case .refreshStatus: return "refresh"
         }
     }
@@ -216,6 +245,9 @@ final class SonyDeviceSession {
         /// Re-read the battery this often while connected; this also keeps
         /// the control channel from idling. 0 = never.
         var refreshInterval: TimeInterval = 0
+        /// Wait this long for a listening mode's availability before
+        /// switching it on with the last known answer.
+        var listeningCheckTimeout: TimeInterval = 1.5
 
         /// What the app uses on real hardware.
         static var live: Timing {
@@ -301,6 +333,25 @@ final class SonyDeviceSession {
     private var featureProbeTimer: MDRCancellable?
     private var readyTimer: MDRCancellable?
     private var hasAnnouncedReady = false
+
+    // Features from the function list (only asked for when listed).
+    /// Functions list 0x6D but not 0x6B: the ANC layout is sub-command 0x19.
+    private var prefersNoiseAdaptiveLayout = false
+    private var hasNCOptimizer = false
+    private var hasPlaybackController = false
+    /// Audio inquired type of Background Music (03, or 09 with error codes).
+    private var backgroundMusicType: UInt8?
+    private var hasCinema = false
+    /// Safe Listening inquired type (00…03).
+    private var safeListeningType: UInt8?
+    private var hasWearingStatus = false
+    // Listening-mode state as the headset reports it.
+    private var backgroundMusicOn: Bool?
+    private var cinemaOn: Bool?
+    private var listeningAvailability: [UInt8: Bool] = [:]
+    /// A mode waiting for its availability answer before it's switched on.
+    private var pendingListeningChange: (mode: ListeningMode, room: BGMRoomSize)?
+    private var listeningCheckTimer: MDRCancellable?
 
     // MARK: Init
 
@@ -409,6 +460,12 @@ final class SonyDeviceSession {
         discoveryTimer?.cancel()
         discoveryTimer = nil
         isDiscovering = false
+        listeningCheckTimer?.cancel()
+        listeningCheckTimer = nil
+        if let pending = pendingListeningChange {
+            pendingListeningChange = nil
+            enqueue(.setListeningMode(pending.mode, room: pending.room))
+        }
         status.isChangingConnection = false
         lastIntentWasSourceSwitch = false
         engine.reset()
@@ -515,6 +572,89 @@ final class SonyDeviceSession {
         guard status.speakToChatOptions != nil else { return }
         status.speakToChatOptions = options
         perform(.setSpeakToChatOptions(options))
+    }
+
+    // MARK: Adaptive sound (noise-adaptive headsets)
+
+    /// Ambient Sound, with or without automatic ambient sound (the
+    /// "Adaptive" pill). On headsets without it this is plain Ambient Sound.
+    func selectAmbientSound(adaptive: Bool) {
+        guard status.soundControl.supportedModes.contains(.ambientSound) else { return }
+        trace("user: ambient sound, adaptive \(adaptive)")
+        status.soundMode = .ambientSound
+        if status.adaptiveAmbient != nil { status.adaptiveAmbient = adaptive }
+        perform(.applySoundMode)
+    }
+
+    func setAdaptiveSensitivity(_ sensitivity: AdaptiveSensitivity) {
+        guard status.adaptiveSensitivity != nil else { return }
+        status.adaptiveSensitivity = sensitivity
+        perform(.applySoundMode)
+    }
+
+    // MARK: NC Optimizer (v1)
+
+    func startNCOptimizer() {
+        guard var optimizer = status.ncOptimizer, !optimizer.phase.isRunning else { return }
+        trace("user: start NC Optimizer")
+        optimizer.phase = .measuringWearing
+        status.ncOptimizer = optimizer
+        perform(.ncOptimizer(start: true))
+    }
+
+    func cancelNCOptimizer() {
+        guard var optimizer = status.ncOptimizer, optimizer.phase.isRunning else { return }
+        trace("user: cancel NC Optimizer")
+        optimizer.phase = .idle
+        status.ncOptimizer = optimizer
+        perform(.ncOptimizer(start: false))
+    }
+
+    // MARK: Listening mode (v2)
+
+    func setListeningMode(_ mode: ListeningMode) {
+        guard let modes = status.listeningModes, modes.contains(mode) else { return }
+        trace("user: listening mode -> \(mode.rawValue)")
+        status.listeningModeError = nil
+        status.listeningMode = mode
+        perform(.setListeningMode(mode, room: status.backgroundMusicRoom ?? .small))
+    }
+
+    func setBackgroundMusicRoom(_ room: BGMRoomSize) {
+        guard status.listeningModes?.contains(.backgroundMusic) == true else { return }
+        status.backgroundMusicRoom = room
+        guard status.listeningMode == .backgroundMusic else { return }
+        status.listeningModeError = nil
+        perform(.setListeningMode(.backgroundMusic, room: room))
+    }
+
+    // MARK: Playback
+
+    func setVolume(_ volume: Int) {
+        guard status.volume != nil else { return }
+        let range = SonyCommand.playbackVolumeRange
+        status.volume = min(max(volume, range.lowerBound), range.upperBound)
+        perform(.setVolume(status.volume ?? volume))
+    }
+
+    /// Play / pause / next / previous on the device that is playing.
+    func sendPlaybackControl(_ control: PlaybackControl) {
+        guard status.playbackState != nil else { return }
+        trace("user: playback \(control)")
+        switch control {
+        case .play: status.playbackState = .playing
+        case .pause: status.playbackState = .paused
+        case .nextTrack, .previousTrack: break
+        }
+        perform(.playbackControl(control))
+    }
+
+    /// Re-reads what changes while listening (sound pressure, playback,
+    /// volume). Only while the channel is open; doesn't reopen it.
+    func refreshLiveReadings() {
+        guard status.isHandshakeComplete, transport?.isOpen == true,
+              let version = status.protocolVersion else { return }
+        sendLiveQueries(version: version)
     }
 
     // MARK: Scenes
@@ -696,6 +836,11 @@ final class SonyDeviceSession {
             + "  codec: \(status.codec?.title ?? "?")  table2: \(hasTable2)"
             + "\nFunctions: \(status.supportedFunctions.map { Self.hex($0) } ?? "not listed")"
             + "  EQ type: \(equalizerType.map { String(format: "%02X", $0) } ?? "-")"
+            + "\nExtras: adaptive \(prefersNoiseAdaptiveLayout)  optimizer \(hasNCOptimizer)"
+            + "  playback \(hasPlaybackController)"
+            + "  listening \(listeningModeTypes.map { String(format: "%02X", $0) })"
+            + "  safe listening \(safeListeningType.map { String(format: "%02X", $0) } ?? "-")"
+            + "  wearing \(hasWearingStatus)"
     }
 
     // MARK: Dispatch
@@ -725,7 +870,9 @@ final class SonyDeviceSession {
             engine.send(SonyCommand.setSoundMode(status.soundMode,
                                                  focusOnVoice: status.focusOnVoice,
                                                  ambientLevel: status.ambientLevel,
-                                                 layout: layout))
+                                                 layout: layout,
+                                                 adaptive: status.adaptiveAmbient ?? false,
+                                                 adaptiveSensitivity: status.adaptiveSensitivity ?? .standard))
         case .setUpscaling(let enabled):
             engine.send(SonyCommand.setUpscaling(enabled, version: version))
         case .setSpeakToChat(let enabled):
@@ -788,6 +935,15 @@ final class SonyDeviceSession {
             lastIntentWasSourceSwitch = true
             engine.send(payload, type: .command2)
             schedulePeripheralTimeout()
+        case .ncOptimizer(let start):
+            guard version == .v1 else { return }
+            engine.send(SonyCommand.setNCOptimizer(start: start))
+        case let .setListeningMode(mode, room):
+            beginListeningChange(to: mode, room: room)
+        case .setVolume(let volume):
+            engine.send(SonyCommand.setVolume(volume, version: version))
+        case .playbackControl(let control):
+            engine.send(SonyCommand.playbackControl(control))
         case .refreshStatus:
             sendStatusQueries(version: version)
         }
@@ -802,7 +958,8 @@ final class SonyDeviceSession {
             guard let self = self, self.soundModeAwaitingLayout,
                   let version = self.status.protocolVersion else { return }
             self.soundModeAwaitingLayout = false
-            self.ancLayout = .defaultLayout(for: version, soundControl: self.status.soundControl)
+            self.ancLayout = .defaultLayout(for: version, soundControl: self.status.soundControl,
+                                            noiseAdaptive: self.prefersNoiseAdaptiveLayout)
             self.trace("no ANC reply; using default layout \(self.ancLayout.map { "\($0)" } ?? "")")
             self.send(.applySoundMode, version: version)
         }
@@ -922,7 +1079,41 @@ final class SonyDeviceSession {
             if t2.contains(where: SonyFunction.V2.pairingWithClassOfDevice.contains) { pairedListKind = .withClassOfDevice }
             else if t2.contains(SonyFunction.V2.pairingClassic) { pairedListKind = .classic }
         }
+        applyExtraFunctions(list, version: version)
         trace("functions: \(Self.hex(list))\(functionsT2.map { " | T2 " + Self.hex($0) } ?? "")")
+    }
+
+    /// Adaptive sound, NC Optimizer, listening modes, playback, safe listening
+    /// and wearing status: asked for only when the headset lists them.
+    private func applyExtraFunctions(_ list: [UInt8], version: SonyProtocolVersion) {
+        switch version {
+        case .v1:
+            hasNCOptimizer = list.contains(SonyFunction.V1.ncOptimizer)
+            hasPlaybackController = list.contains(SonyFunction.V1.playbackController)
+        case .v2:
+            prefersNoiseAdaptiveLayout = list.contains(SonyFunction.V2.ncAmbientNoiseAdaptation)
+                && !list.contains(SonyFunction.V2.ncDualAmbientLevel)
+            hasPlaybackController = list.contains(where: SonyFunction.V2.playbackController.contains)
+            if list.contains(SonyFunction.V2.listeningOption) {
+                if list.contains(SonyFunction.V2.backgroundMusicWithErrorCode) {
+                    backgroundMusicType = MDRPayload.backgroundMusicWithErrorCodeType
+                } else if list.contains(SonyFunction.V2.backgroundMusic) {
+                    backgroundMusicType = MDRPayload.backgroundMusicType
+                }
+                hasCinema = list.contains(SonyFunction.V2.upmixCinema)
+            }
+            if let t2 = functionsT2, hasTable2 {
+                safeListeningType = SonyFunction.V2.safeListening.first(where: t2.contains).map { $0 - 0x50 }
+                hasWearingStatus = t2.contains(SonyFunction.V2.wearingStatusChecker)
+                    || list.contains(SonyFunction.V2.wearingStatusDetector)
+                    || list.contains(SonyFunction.V2.autoPause)
+            }
+        }
+        if hasNCOptimizer, status.ncOptimizer == nil { status.ncOptimizer = NCOptimizerState() }
+        var modes: [ListeningMode] = []
+        if backgroundMusicType != nil { modes.append(.backgroundMusic) }
+        if hasCinema { modes.append(.cinema) }
+        if !modes.isEmpty, status.listeningModes == nil { status.listeningModes = [.standard] + modes }
     }
 
     private func setSoundControl(_ support: SoundControlSupport) {
@@ -969,6 +1160,7 @@ final class SonyDeviceSession {
             guard let self = self, self.status.isHandshakeComplete, self.transport?.isOpen == true,
                   let version = self.status.protocolVersion else { return }
             self.sendBatteryQueries(version: version)
+            self.sendLiveQueries(version: version)
             self.scheduleRefresh()
         }
     }
@@ -1049,7 +1241,33 @@ final class SonyDeviceSession {
                 engine.send(SonyCommand.pairedDevicesRequest(.classic), type: .command2)
             }
         }
+
+        // Adaptive sound is part of the ANC queries above; the rest here.
+        if hasNCOptimizer {
+            engine.send(SonyCommand.ncOptimizerStatusRequest())
+            engine.send(SonyCommand.ncOptimizerResultRequest())
+        }
+        for type in listeningModeTypes {
+            engine.send(SonyCommand.listeningModeRequest(type: type))
+            engine.send(SonyCommand.listeningModeStatusRequest(type: type))
+        }
+        if hasWearingStatus { engine.send(SonyCommand.wearingStatusRequest(), type: .command2) }
+        sendLiveQueries(version: version)
         scheduleFeatureProbeTimeout()
+    }
+
+    private var listeningModeTypes: [UInt8] {
+        (backgroundMusicType.map { [$0] } ?? []) + (hasCinema ? [MDRPayload.cinemaType] : [])
+    }
+
+    private func sendLiveQueries(version: SonyProtocolVersion) {
+        if hasPlaybackController {
+            engine.send(SonyCommand.playbackStatusRequest())
+            engine.send(SonyCommand.volumeRequest(version: version))
+        }
+        if let type = safeListeningType {
+            engine.send(SonyCommand.soundPressureRequest(type: type), type: .command2)
+        }
     }
 
     private func sendBatteryQueries(version: SonyProtocolVersion) {
@@ -1096,6 +1314,9 @@ final class SonyDeviceSession {
         case .v2:
             if let layout = ancLayout {
                 engine.send(SonyCommand.soundModeRequest(layout: layout))
+            } else if prefersNoiseAdaptiveLayout, status.soundControl == .noiseCancellingAndAmbient {
+                // XM6-class headsets answer only the 0x19 sub-command.
+                engine.send(SonyCommand.soundModeRequest(layout: .v2NoiseAdaptive))
             } else {
                 // v2 models use one of several ANC sub-commands: 0x15/0x17 with
                 // noise cancelling, 0x22/0x21 for ambient-only models. Ask with
@@ -1171,40 +1392,71 @@ final class SonyDeviceSession {
                          rightLevel: rightLevel, rightCharging: rightCharging)
 
         case let .soundMode(mode, focusOnVoice, level, layout):
-            if layout.isAmbientOnly, let known = ancLayout, !known.isAmbientOnly,
-               status.soundControl == .noiseCancellingAndAmbient {
-                // A noise-cancelling layout already answered; keep it.
-                return
-            }
-            if ancLayout != layout { trace("ANC layout learned: \(layout)") }
-            ancLayout = layout
-            if layout.isAmbientOnly, status.soundControl == .noiseCancellingAndAmbient {
-                trace("headset has no noise cancelling; showing ambient sound only")
-                status.soundControl = .ambientOnly
-                if status.soundMode == .noiseCancelling { status.soundMode = .off }
+            applySoundModeReport(mode, focusOnVoice: focusOnVoice, level: level, layout: layout)
+
+        case let .noiseAdaptiveSoundMode(mode, focusOnVoice, level, adaptive, sensitivity):
+            // First report: show the headset's setting (and send it back
+            // unchanged if a mode change was waiting for the layout).
+            if status.adaptiveAmbient == nil { status.adaptiveAmbient = adaptive }
+            if status.adaptiveSensitivity == nil { status.adaptiveSensitivity = sensitivity }
+            if applySoundModeReport(mode, focusOnVoice: focusOnVoice, level: level, layout: .v2NoiseAdaptive) {
+                status.adaptiveAmbient = adaptive
+                status.adaptiveSensitivity = sensitivity
             }
 
-            if soundModeAwaitingLayout {
-                // The user already picked a mode; apply it rather than showing
-                // the headset's old one.
-                soundModeAwaitingLayout = false
-                layoutTimer?.cancel()
-                layoutTimer = nil
-                if let version = status.protocolVersion { send(.applySoundMode, version: version) }
-                return
+        case .ncOptimizerPhase(let phase):
+            guard hasNCOptimizer else { return }
+            var optimizer = status.ncOptimizer ?? NCOptimizerState()
+            let wasRunning = optimizer.phase.isRunning
+            optimizer.phase = phase
+            status.ncOptimizer = optimizer
+            if wasRunning, !phase.isRunning, status.protocolVersion == .v1 {
+                engine.send(SonyCommand.ncOptimizerResultRequest())
             }
-            if unacknowledgedSoundModeSets > 0 {
-                trace("   ignoring ANC state that predates the user's change")
-                return
-            }
-            if status.soundControl.supportedModes.contains(mode) || status.soundControl == .noiseCancellingAndAmbient {
-                status.soundMode = mode
+
+        case let .ncOptimizerResult(personalMeasured, pressure):
+            guard hasNCOptimizer else { return }
+            var optimizer = status.ncOptimizer ?? NCOptimizerState()
+            optimizer.personalMeasured = personalMeasured
+            optimizer.pressure = pressure
+            status.ncOptimizer = optimizer
+
+        case .playbackState(let state):
+            guard hasPlaybackController else { return }
+            status.playbackState = state
+
+        case .volume(let volume):
+            guard hasPlaybackController else { return }
+            let range = SonyCommand.playbackVolumeRange
+            status.volume = min(max(volume, range.lowerBound), range.upperBound)
+
+        case let .listeningModeSetting(type, enabled, room):
+            if type == MDRPayload.cinemaType {
+                guard hasCinema else { return }
+                cinemaOn = enabled
             } else {
-                // e.g. an ambient-only model reporting its "on but not ambient" state.
-                status.soundMode = .off
+                guard type == backgroundMusicType else { return }
+                backgroundMusicOn = enabled
+                if let room = room { status.backgroundMusicRoom = room }
             }
-            status.focusOnVoice = focusOnVoice
-            if SonyCommand.ambientLevelRange.contains(level) { status.ambientLevel = level }
+            updateListeningMode()
+
+        case let .listeningModeAvailability(type, available):
+            guard listeningModeTypes.contains(type) else { return }
+            listeningAvailability[type] = available
+            let mode: ListeningMode = type == MDRPayload.cinemaType ? .cinema : .backgroundMusic
+            if available { status.unavailableListeningModes.remove(mode) } else { status.unavailableListeningModes.insert(mode) }
+            if let pending = pendingListeningChange, listeningType(for: pending.mode) == type {
+                finishListeningChange()
+            }
+
+        case .soundPressure(let reading):
+            guard safeListeningType != nil else { return }
+            status.soundPressure = reading
+
+        case .wearingStatus(let wearing):
+            guard hasWearingStatus else { return }
+            status.wearingStatus = wearing
 
         case .upscaling(let enabled):
             status.supportsDSEE = true
@@ -1311,12 +1563,129 @@ final class SonyDeviceSession {
         }
     }
 
+    /// Applies a reported ANC state. Returns false when it was set aside
+    /// because it predates the user's own change.
+    @discardableResult
+    private func applySoundModeReport(_ mode: SoundMode, focusOnVoice: Bool, level: Int,
+                                  layout: SonyANCLayout) -> Bool {
+        if layout.isAmbientOnly, let known = ancLayout, !known.isAmbientOnly,
+           status.soundControl == .noiseCancellingAndAmbient {
+            // A noise-cancelling layout already answered; keep it.
+            return false
+        }
+        if ancLayout != layout { trace("ANC layout learned: \(layout)") }
+        ancLayout = layout
+        if layout.isAmbientOnly, status.soundControl == .noiseCancellingAndAmbient {
+            trace("headset has no noise cancelling; showing ambient sound only")
+            status.soundControl = .ambientOnly
+            if status.soundMode == .noiseCancelling { status.soundMode = .off }
+        }
+
+        if soundModeAwaitingLayout {
+            // The user already picked a mode; apply it rather than showing
+            // the headset's old one.
+            soundModeAwaitingLayout = false
+            layoutTimer?.cancel()
+            layoutTimer = nil
+            if let version = status.protocolVersion { send(.applySoundMode, version: version) }
+            return false
+        }
+        if unacknowledgedSoundModeSets > 0 {
+            trace("   ignoring ANC state that predates the user's change")
+            return false
+        }
+        if status.soundControl.supportedModes.contains(mode) || status.soundControl == .noiseCancellingAndAmbient {
+            status.soundMode = mode
+        } else {
+            // e.g. an ambient-only model reporting its "on but not ambient" state.
+            status.soundMode = .off
+        }
+        status.focusOnVoice = focusOnVoice
+        if SonyCommand.ambientLevelRange.contains(level) { status.ambientLevel = level }
+        return true
+    }
+
     /// A reply that only shows non-ambient functions doesn't reveal the
     /// model's ambient code; fall back to what its sound-control layout implies.
     private func buttonAmbientCodeGuess() -> UInt8 {
         switch ancLayout {
         case .v2(_, true)?: return 0x35
         default: return buttonAmbientCode
+        }
+    }
+
+    // MARK: Listening mode
+
+    private func listeningType(for mode: ListeningMode) -> UInt8? {
+        switch mode {
+        case .standard: return nil
+        case .backgroundMusic: return backgroundMusicType
+        case .cinema: return hasCinema ? MDRPayload.cinemaType : nil
+        }
+    }
+
+    /// Switching a mode on first asks whether it's available: switching on a
+    /// mode the headset disabled (e.g. Background Music while voice control
+    /// is on) can reboot a WH-1000XM6.
+    private func beginListeningChange(to mode: ListeningMode, room: BGMRoomSize) {
+        listeningCheckTimer?.cancel()
+        listeningCheckTimer = nil
+        pendingListeningChange = (mode, room)
+        guard let type = listeningType(for: mode) else {
+            finishListeningChange()
+            return
+        }
+        engine.send(SonyCommand.listeningModeStatusRequest(type: type))
+        listeningCheckTimer = scheduler.schedule(after: timing.listeningCheckTimeout) { [weak self] in
+            guard let self = self, self.pendingListeningChange != nil else { return }
+            self.trace("no listening-mode status reply; using the last report")
+            self.finishListeningChange()
+        }
+    }
+
+    /// Switches off what's on (and not wanted), then the wanted mode on.
+    private func finishListeningChange() {
+        listeningCheckTimer?.cancel()
+        listeningCheckTimer = nil
+        guard let pending = pendingListeningChange else { return }
+        pendingListeningChange = nil
+        let mode = pending.mode, room = pending.room
+        if let type = listeningType(for: mode), listeningAvailability[type] == false {
+            trace("headset refuses listening mode \(mode.rawValue) right now; not sending")
+            status.listeningModeError = "\(mode.title) isn't available right now."
+            updateListeningMode(force: true)
+            return
+        }
+        if let type = backgroundMusicType, backgroundMusicOn == true, mode != .backgroundMusic {
+            engine.send(SonyCommand.setBackgroundMusic(false, room: status.backgroundMusicRoom ?? room, type: type))
+        }
+        if hasCinema, cinemaOn == true, mode != .cinema {
+            engine.send(SonyCommand.setCinema(false))
+        }
+        switch mode {
+        case .standard:
+            break
+        case .backgroundMusic:
+            if let type = backgroundMusicType {
+                engine.send(SonyCommand.setBackgroundMusic(true, room: room, type: type))
+            }
+        case .cinema:
+            engine.send(SonyCommand.setCinema(true))
+        }
+    }
+
+    /// The mode from the headset's switches, once every one has reported.
+    /// Left alone while a change waits for its availability answer.
+    private func updateListeningMode(force: Bool = false) {
+        guard force || pendingListeningChange == nil else { return }
+        if backgroundMusicType != nil, backgroundMusicOn == nil { return }
+        if hasCinema, cinemaOn == nil { return }
+        if backgroundMusicOn == true {
+            status.listeningMode = .backgroundMusic
+        } else if cinemaOn == true {
+            status.listeningMode = .cinema
+        } else {
+            status.listeningMode = .standard
         }
     }
 
@@ -1434,6 +1803,7 @@ final class SonyDeviceSession {
         openWatchdog?.cancel()
         settleTimer?.cancel()
         refreshTimer?.cancel()
+        listeningCheckTimer?.cancel()
     }
 
     private func trace(_ message: String) {

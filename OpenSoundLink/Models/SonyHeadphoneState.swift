@@ -149,6 +149,28 @@ final class SonyHeadphoneState: ObservableObject {
         return function.title
     }
 
+    // MARK: Adaptive sound, listening mode, playback, wearing
+    // (all from `status`; nil = the headset didn't report it, so hidden)
+
+    /// Automatic ambient sound on noise-adaptive headsets.
+    var adaptiveAmbient: Bool? { status.adaptiveAmbient }
+
+    var wearingStatusTitle: String? {
+        status.wearingStatus.map { $0.title(for: deviceForm) }
+    }
+
+    /// "72 dB", or why there's no reading.
+    var soundPressureText: String? {
+        guard let reading = status.soundPressure else { return nil }
+        return reading.level.map { "\($0) dB" } ?? reading.unavailableReason
+    }
+
+    /// The headset can show or change something that changes while you
+    /// listen, so an open page should re-read it now and then.
+    var hasLiveReadings: Bool {
+        status.soundPressure != nil || status.playbackState != nil || status.volume != nil
+    }
+
     // MARK: Mutations
 
     /// Mirrors the protocol session's status. Assigns only changed values so

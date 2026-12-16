@@ -26,13 +26,65 @@ struct SoundPage: View {
             if !state.isDeviceConnected {
                 NotConnectedSection()
             } else {
+                if let modes = state.status.listeningModes { listeningSection(modes) }
                 if state.supportsEqualizer != false { equalizerSection }
                 if hasQualitySettings { qualitySection }
+                if let optimizer = state.status.ncOptimizer { NCOptimizerSection(optimizer: optimizer, manager: manager) }
+                if let pressure = state.soundPressureText {
+                    Section {
+                        LabeledContent {
+                            Text(pressure).monospacedDigit()
+                        } label: {
+                            RowLabel("Sound Pressure", detail: "The headphones' estimate of how loud you're listening")
+                        }
+                    } header: {
+                        Text("Safe Listening")
+                    }
+                }
             }
+        }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            if state.status.soundPressure != nil { manager.refreshLiveReadings() }
         }
         .onAppear(perform: syncDrafts)
         .onChange(of: state.status.equalizerBands) { _ in if !editingBand { syncDrafts() } }
         .onChange(of: state.status.clearBass) { _ in if !editingBand { syncDrafts() } }
+    }
+
+    // MARK: Listening mode
+
+    private func listeningSection(_ modes: [ListeningMode]) -> some View {
+        Section {
+            Picker(selection: Binding(get: { state.status.listeningMode ?? .standard },
+                                      set: { manager.setListeningMode($0) })) {
+                ForEach(modes) { mode in
+                    Text(state.status.unavailableListeningModes.contains(mode) ? "\(mode.title) (Unavailable)" : mode.title)
+                        .tag(mode)
+                }
+            } label: {
+                RowLabel("Listening Mode", detail: listeningDetail)
+            }
+            .disabled(state.status.listeningMode == nil)
+            if state.status.listeningMode == .backgroundMusic, let room = state.status.backgroundMusicRoom {
+                Picker("Room", selection: Binding(get: { room }, set: { manager.setBackgroundMusicRoom($0) })) {
+                    ForEach(BGMRoomSize.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            if let error = state.status.listeningModeError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Listening Mode")
+        }
+    }
+
+    private var listeningDetail: String {
+        switch state.status.listeningMode {
+        case .backgroundMusic?: return "Music sounds like it's playing in a room around you"
+        case .cinema?: return "Wider, surround-like sound for films"
+        default: return "The music as it was recorded"
+        }
     }
 
     // MARK: Equalizer
@@ -161,6 +213,44 @@ struct SoundPage: View {
     }
 }
 
+/// Sony's NC Optimizer: measures fit and air pressure, then tunes noise
+/// cancelling to them.
+private struct NCOptimizerSection: View {
+    let optimizer: NCOptimizerState
+    let manager: SonyBluetoothManager
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                if optimizer.phase.isRunning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Button("Cancel") { manager.cancelNCOptimizer() }
+                    }
+                } else {
+                    Button("Optimize") { manager.startNCOptimizer() }
+                }
+            } label: {
+                RowLabel("NC Optimizer", detail: detail)
+            }
+        } header: {
+            Text("Noise Cancelling")
+        } footer: {
+            if optimizer.phase.isRunning {
+                Text("Keep wearing the headphones and stay still until it's done.")
+            }
+        }
+    }
+
+    private var detail: String {
+        if optimizer.phase.isRunning || optimizer.phase == .finished { return optimizer.phase.title }
+        if let pressure = optimizer.pressure {
+            return String(format: "Last optimized at %.1f atm", pressure)
+        }
+        return "Tunes noise cancelling to your fit and the air pressure"
+    }
+}
+
 // MARK: - Voice
 
 struct VoicePage: View {
@@ -273,8 +363,15 @@ struct ControlsPage: View {
     @ViewBuilder
     private var wearingSection: some View {
         let status = state.status
-        if status.autoPause != nil || status.autoPowerOff != nil || status.canPowerOff {
+        if status.autoPause != nil || status.autoPowerOff != nil || status.canPowerOff || status.wearingStatus != nil {
             Section("Wearing & Power") {
+                if let wearing = state.wearingStatusTitle {
+                    LabeledContent {
+                        Text(wearing)
+                    } label: {
+                        RowLabel("Wearing Status", detail: "From the headphones' sensors")
+                    }
+                }
                 if let autoPause = status.autoPause {
                     Toggle(isOn: Binding(get: { autoPause }, set: { manager.setAutoPause($0) })) {
                         RowLabel("Pause When Taken Off", detail: "Resumes when you put them back on")

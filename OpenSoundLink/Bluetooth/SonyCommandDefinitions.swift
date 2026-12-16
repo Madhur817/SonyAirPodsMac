@@ -183,9 +183,15 @@ enum SonyANCLayout: Equatable {
     /// `68 <22|21> 01 <on> <voice> <level | on>` (6 bytes).
     /// `0x22` ("ASM seamless") carries an ambient level; `0x21` is on/off only.
     case v2AmbientOnly(subcode: UInt8)
+    /// v2 headsets with noise adaptation (WH-1000XM6 class, function 0x6D):
+    /// `68 19 01 <on> <ambient> <voice> <level> <auto ambient> <sensitivity>`
+    /// (9 bytes): the 0x17 layout plus automatic ambient sound and its
+    /// sensitivity.
+    case v2NoiseAdaptive
 
     static let ambientSeamlessSubcode: UInt8 = 0x22
     static let ambientOnOffSubcode: UInt8 = 0x21
+    static let noiseAdaptiveSubcode: UInt8 = 0x19
 
     /// True for layouts that can't express noise cancelling.
     var isAmbientOnly: Bool {
@@ -194,10 +200,12 @@ enum SonyANCLayout: Equatable {
     }
 
     static func defaultLayout(for version: SonyProtocolVersion,
-                              soundControl: SoundControlSupport = .noiseCancellingAndAmbient) -> SonyANCLayout {
+                              soundControl: SoundControlSupport = .noiseCancellingAndAmbient,
+                              noiseAdaptive: Bool = false) -> SonyANCLayout {
         switch version {
         case .v1: return .v1(windNoiseVariant: false)
         case .v2:
+            if noiseAdaptive, soundControl == .noiseCancellingAndAmbient { return .v2NoiseAdaptive }
             return soundControl == .noiseCancellingAndAmbient
                 ? .v2(subcode: 0x15, hasWindByte: false)
                 : .v2AmbientOnly(subcode: ambientSeamlessSubcode)
@@ -273,6 +281,142 @@ enum AmbientButtonCycle: UInt8, CaseIterable, Identifiable, Equatable {
     }
 }
 
+// MARK: - Adaptive sound, optimizer, listening modes, playback
+
+/// How readily automatic ambient sound reacts (v2 noise-adaptive layout).
+enum AdaptiveSensitivity: UInt8, CaseIterable, Identifiable, Equatable {
+    case standard = 0x00
+    case high = 0x01
+    case low = 0x02
+
+    var id: UInt8 { rawValue }
+    var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .high: return "High"
+        case .low: return "Low"
+        }
+    }
+}
+
+/// Where the NC Optimizer is (v1 `OPT` status byte).
+enum NCOptimizerPhase: UInt8, Equatable {
+    case idle = 0x00
+    case measuringWearing = 0x01
+    case measuringPressure = 0x02
+    case optimizing = 0x10
+    case finished = 0x11
+
+    var isRunning: Bool {
+        switch self {
+        case .measuringWearing, .measuringPressure, .optimizing: return true
+        case .idle, .finished: return false
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .idle: return "Ready"
+        case .measuringWearing: return "Checking how you wear them…"
+        case .measuringPressure: return "Measuring air pressure…"
+        case .optimizing: return "Optimizing…"
+        case .finished: return "Done"
+        }
+    }
+}
+
+/// The NC Optimizer as the headset reports it. nil fields = not reported.
+struct NCOptimizerState: Equatable {
+    var phase: NCOptimizerPhase = .idle
+    /// The fit has been measured at least once.
+    var personalMeasured: Bool?
+    /// Air pressure of the last optimization, in atm (0.7…1.0).
+    var pressure: Double?
+}
+
+/// Sony's "Listening Mode": normal playback, Background Music (with a room
+/// size) or Cinema. At most one of BGM and Cinema is on.
+enum ListeningMode: String, CaseIterable, Identifiable, Equatable {
+    case standard
+    case backgroundMusic
+    case cinema
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: return "Standard"
+        case .backgroundMusic: return "Background Music"
+        case .cinema: return "Cinema"
+        }
+    }
+}
+
+/// Background Music's virtual room.
+enum BGMRoomSize: UInt8, CaseIterable, Identifiable, Equatable {
+    case small = 0x00
+    case middle = 0x01
+    case large = 0x02
+
+    var id: UInt8 { rawValue }
+    var title: String {
+        switch self {
+        case .small: return "My Room"
+        case .middle: return "Living Room"
+        case .large: return "Café"
+        }
+    }
+}
+
+enum PlaybackState: UInt8, Equatable {
+    case unknown = 0x00
+    case playing = 0x01
+    case paused = 0x02
+    case stopped = 0x03
+}
+
+/// Media keys the headset can send to the playing device.
+enum PlaybackControl: UInt8, Equatable {
+    case pause = 0x01
+    case nextTrack = 0x02
+    case previousTrack = 0x03
+    case play = 0x07
+}
+
+/// From the proximity sensors (v2, command table 2).
+enum WearingStatus: UInt8, Equatable {
+    case worn = 0x00
+    case unknown = 0x01
+    case leftRemoved = 0x02
+    case rightRemoved = 0x03
+    case removed = 0x04
+
+    func title(for form: DeviceForm) -> String {
+        switch self {
+        case .worn: return form == .earbuds ? "In Both Ears" : "On Head"
+        case .unknown: return "Unknown"
+        case .leftRemoved: return "Left Earbud Out"
+        case .rightRemoved: return "Right Earbud Out"
+        case .removed: return form == .earbuds ? "Not in Ears" : "Not Worn"
+        }
+    }
+}
+
+/// The headset's estimate of how loud listening is (Safe Listening).
+struct SoundPressureReading: Equatable {
+    /// dB, nil while the headset can't measure.
+    var level: Int?
+    /// Why there is no level: `00` not playing, `01` in a call, `02` not worn.
+    var reasonCode: UInt8
+
+    var unavailableReason: String {
+        switch reasonCode {
+        case 0x01: return "In a call"
+        case 0x02: return "Not worn"
+        default: return "Not playing"
+        }
+    }
+}
+
 // MARK: - Multipoint (paired source devices)
 
 /// A phone, computer or tablet the headset is paired with.
@@ -330,6 +474,8 @@ enum SonyFunction {
         static let autoPowerOff: UInt8 = 0xF4
         static let speakToChat: UInt8 = 0xF5
         static let assignable: UInt8 = 0xF6
+        static let ncOptimizer: UInt8 = 0x81
+        static let playbackController: UInt8 = 0xA1
     }
     enum V2 {
         static let codecIndicator: UInt8 = 0x12
@@ -348,11 +494,24 @@ enum SonyFunction {
         static let autoPause: UInt8 = 0xF1
         static let assignable: UInt8 = 0xF3
         static let speakToChat: UInt8 = 0xFC
+        /// NC with dual mode switch (ANC sub-command 0x17).
+        static let ncDualAmbientLevel: UInt8 = 0x6B
+        /// The same plus noise adaptation (ANC sub-command 0x19).
+        static let ncAmbientNoiseAdaptation: UInt8 = 0x6D
+        static let playbackController: ClosedRange<UInt8> = 0xA1...0xA4
+        static let listeningOption: UInt8 = 0xE6
+        static let backgroundMusic: UInt8 = 0xE4, backgroundMusicWithErrorCode: UInt8 = 0xEB
+        static let upmixCinema: UInt8 = 0xE5
+        static let wearingStatusDetector: UInt8 = 0xF6
         // Command table 2
         static let pairingClassic: UInt8 = 0x30, sourceSwitch: UInt8 = 0x31
         static let pairingWithClassOfDevice: [UInt8] = [0x32, 0x33]
         static let voiceGuidance: [UInt8] = Array(0x40...0x45)
         static let voiceGuidanceVolume: [UInt8] = [0x42, 0x43]
+        /// Safe Listening HBS 1, HBS 2, TWS 1, TWS 2, in the order Sony's app
+        /// prefers them. The inquired type is the code minus 0x50.
+        static let safeListening: [UInt8] = [0x50, 0x52, 0x51, 0x53]
+        static let wearingStatusChecker: UInt8 = 0xF0
     }
 }
 
@@ -561,6 +720,46 @@ enum MDRPayload {
     static let ambientButtonSet: UInt8 = 0xFC
     static let ambientButtonNotify: UInt8 = 0xFD
 
+    /// NC Optimizer (v1 `OPT_*`, inquired type `01`).
+    static let optimizerGetStatus: UInt8 = 0x82
+    static let optimizerRetStatus: UInt8 = 0x83
+    static let optimizerSetStatus: UInt8 = 0x84
+    static let optimizerNotifyStatus: UInt8 = 0x85
+    static let optimizerGetParam: UInt8 = 0x86
+    static let optimizerRetParam: UInt8 = 0x87
+    static let optimizerNotifyParam: UInt8 = 0x89
+
+    /// Playback controller (`PLAY_*`): status and media keys, volume.
+    static let playGetStatus: UInt8 = 0xA2
+    static let playRetStatus: UInt8 = 0xA3
+    static let playSetStatus: UInt8 = 0xA4
+    static let playNotifyStatus: UInt8 = 0xA5
+    static let playGetParam: UInt8 = 0xA6
+    static let playRetParam: UInt8 = 0xA7
+    static let playSetParam: UInt8 = 0xA8
+    static let playNotifyParam: UInt8 = 0xA9
+    /// Inquired type of the playback controller; volume data type on v1.
+    static let playbackControllerType: UInt8 = 0x01
+    static let musicVolumeType: UInt8 = 0x20
+
+    /// v2 audio status (`AUDIO_*_STATUS`): whether a listening mode can be
+    /// switched on right now. (`E6`…`E9` are the `upscaling*` codes above.)
+    static let audioGetStatus: UInt8 = 0xE2
+    static let audioRetStatus: UInt8 = 0xE3
+    static let audioNotifyStatus: UInt8 = 0xE5
+    /// v2 audio inquired types of the listening modes.
+    static let backgroundMusicType: UInt8 = 0x03
+    static let cinemaType: UInt8 = 0x04
+    static let backgroundMusicWithErrorCodeType: UInt8 = 0x09
+
+    // Command table 2 (frame type 0x0E): safe listening, wearing status.
+    static let safeListeningGetExtendedParam: UInt8 = 0x5A
+    static let safeListeningRetExtendedParam: UInt8 = 0x5B
+    static let systemGetStatusT2: UInt8 = 0xF2
+    static let systemRetStatusT2: UInt8 = 0xF3
+    static let systemNotifyStatusT2: UInt8 = 0xF5
+    static let wearingStatusType: UInt8 = 0x00
+
     // Command table 2 (frame type 0x0E): paired-device management.
     static let peripheralGetParam: UInt8 = 0x36
     static let peripheralReplyParam: UInt8 = 0x37
@@ -608,14 +807,18 @@ enum SonyCommand {
         case .v1: return [MDRPayload.ancGet, 0x02]
         case .v2(let subcode, _): return [MDRPayload.ancGet, subcode]
         case .v2AmbientOnly(let subcode): return [MDRPayload.ancGet, subcode]
+        case .v2NoiseAdaptive: return [MDRPayload.ancGet, SonyANCLayout.noiseAdaptiveSubcode]
         }
     }
 
-    /// Set Noise Cancelling / Ambient Sound / Off.
+    /// Set Noise Cancelling / Ambient Sound / Off. `adaptive` and
+    /// `adaptiveSensitivity` are used only by the noise-adaptive layout.
     static func setSoundMode(_ mode: SoundMode,
                              focusOnVoice: Bool,
                              ambientLevel: Int,
-                             layout: SonyANCLayout) -> [UInt8] {
+                             layout: SonyANCLayout,
+                             adaptive: Bool = false,
+                             adaptiveSensitivity: AdaptiveSensitivity = .standard) -> [UInt8] {
         let level = UInt8(clamping: min(max(ambientLevel, ambientLevelRange.lowerBound),
                                         ambientLevelRange.upperBound))
         let voice: UInt8 = (mode == .ambientSound && focusOnVoice) ? 0x01 : 0x00
@@ -648,6 +851,16 @@ enum SonyCommand {
             let on: UInt8 = mode == .ambientSound ? 0x01 : 0x00
             let last = subcode == SonyANCLayout.ambientOnOffSubcode ? on : level
             return [MDRPayload.ancSet, subcode, 0x01, on, voice, last]
+
+        case .v2NoiseAdaptive:
+            // [cmd, 19, valueChangeStatus, totalEffect, NC 00 / ASM 01,
+            //  voice, level, autoAmbient off 00 / on 01, sensitivity]
+            return [MDRPayload.ancSet, SonyANCLayout.noiseAdaptiveSubcode, 0x01,
+                    mode == .off ? 0x00 : 0x01,
+                    mode == .ambientSound ? 0x01 : 0x00,
+                    voice, level,
+                    adaptive ? 0x01 : 0x00,
+                    adaptiveSensitivity.rawValue]
         }
     }
 
@@ -851,6 +1064,73 @@ enum SonyCommand {
         [0x34, kind.rawValue, enabled ? 0x01 : 0x00, 0x00]
     }
 
+    // MARK: NC Optimizer (v1)
+
+    static func ncOptimizerStatusRequest() -> [UInt8] { [MDRPayload.optimizerGetStatus, 0x01] }
+
+    /// Personal fit and air pressure of the last optimization.
+    static func ncOptimizerResultRequest() -> [UInt8] { [MDRPayload.optimizerGetParam, 0x01] }
+
+    /// `84 01 00 <01 start | 00 cancel>`.
+    static func setNCOptimizer(start: Bool) -> [UInt8] {
+        [MDRPayload.optimizerSetStatus, 0x01, 0x00, start ? 0x01 : 0x00]
+    }
+
+    // MARK: Playback controller
+
+    static let playbackVolumeRange: ClosedRange<Int> = 0...30
+
+    static func playbackStatusRequest() -> [UInt8] {
+        [MDRPayload.playGetStatus, MDRPayload.playbackControllerType]
+    }
+
+    /// Sends a media key to the device that is playing: `A4 01 00 <key>`.
+    static func playbackControl(_ control: PlaybackControl) -> [UInt8] {
+        [MDRPayload.playSetStatus, MDRPayload.playbackControllerType, 0x00, control.rawValue]
+    }
+
+    /// v1 `A6 01 20`, v2 `A6 20`.
+    static func volumeRequest(version: SonyProtocolVersion) -> [UInt8] {
+        version == .v1 ? [MDRPayload.playGetParam, MDRPayload.playbackControllerType, MDRPayload.musicVolumeType]
+                       : [MDRPayload.playGetParam, MDRPayload.musicVolumeType]
+    }
+
+    static func setVolume(_ volume: Int, version: SonyProtocolVersion) -> [UInt8] {
+        let value = UInt8(clamping: min(max(volume, playbackVolumeRange.lowerBound), playbackVolumeRange.upperBound))
+        return version == .v1
+            ? [MDRPayload.playSetParam, MDRPayload.playbackControllerType, MDRPayload.musicVolumeType, value]
+            : [MDRPayload.playSetParam, MDRPayload.musicVolumeType, value]
+    }
+
+    // MARK: Listening mode (v2)
+
+    /// `type` is `03` / `09` (Background Music) or `04` (Cinema).
+    static func listeningModeRequest(type: UInt8) -> [UInt8] { [MDRPayload.upscalingGet, type] }
+
+    /// Whether the mode can be switched on now.
+    static func listeningModeStatusRequest(type: UInt8) -> [UInt8] { [MDRPayload.audioGetStatus, type] }
+
+    /// `E8 <03|09> <00 on | 01 off> <room>`.
+    static func setBackgroundMusic(_ enabled: Bool, room: BGMRoomSize, type: UInt8) -> [UInt8] {
+        [MDRPayload.upscalingSet, type, enabled ? 0x00 : 0x01, room.rawValue]
+    }
+
+    /// `E8 04 <00 on | 01 off>`.
+    static func setCinema(_ enabled: Bool) -> [UInt8] {
+        [MDRPayload.upscalingSet, MDRPayload.cinemaType, enabled ? 0x00 : 0x01]
+    }
+
+    // MARK: Safe listening, wearing status (v2, frame type 0x0E)
+
+    /// `type` 00 HBS 1, 01 TWS 1, 02 HBS 2, 03 TWS 2.
+    static func soundPressureRequest(type: UInt8) -> [UInt8] {
+        [MDRPayload.safeListeningGetExtendedParam, type]
+    }
+
+    static func wearingStatusRequest() -> [UInt8] {
+        [MDRPayload.systemGetStatusT2, MDRPayload.wearingStatusType]
+    }
+
     // MARK: Multipoint (send with frame type 0x0E)
 
     static func pairedDevicesRequest(_ kind: PairedDeviceListKind) -> [UInt8] {
@@ -912,6 +1192,20 @@ enum SonyDeviceEvent: Equatable {
     case voiceGuidance(Bool)
     case voiceGuidanceVolume(Int)
     case pairingMode(Bool)
+
+    /// ANC state in the noise-adaptive layout (sub-command 0x19).
+    case noiseAdaptiveSoundMode(SoundMode, focusOnVoice: Bool, ambientLevel: Int,
+                                adaptive: Bool, sensitivity: AdaptiveSensitivity)
+    case ncOptimizerPhase(NCOptimizerPhase)
+    case ncOptimizerResult(personalMeasured: Bool?, pressure: Double?)
+    case playbackState(PlaybackState)
+    case volume(Int)
+    /// A listening mode's switch (`type` 03 / 09 BGM with its room, 04 Cinema).
+    case listeningModeSetting(type: UInt8, enabled: Bool, room: BGMRoomSize?)
+    /// Whether that mode can be switched on now.
+    case listeningModeAvailability(type: UInt8, available: Bool)
+    case soundPressure(SoundPressureReading)
+    case wearingStatus(WearingStatus)
 }
 
 /// How a connect / disconnect / forget / switch-source request ended.
@@ -960,6 +1254,43 @@ enum SonyPayloadDecoder {
             if version == .v1, p.count == 4, p[1] == 0x01 { return ConnectionPriority(rawValue: p[3]).map { .connectionPriority($0) } }
             if version == .v2, p.count == 3, p[1] == 0x01 { return .upscaling(p[2] != 0) }
             if version == .v2, p.count == 3, p[1] == 0x00 { return ConnectionPriority(rawValue: p[2]).map { .connectionPriority($0) } }
+            // v2 listening modes: [E7, 03|09, on 00 / off 01, room] and [E7, 04, on 00 / off 01]
+            if version == .v2, p.count == 4,
+               p[1] == MDRPayload.backgroundMusicType || p[1] == MDRPayload.backgroundMusicWithErrorCodeType,
+               p[2] <= 0x01, let room = BGMRoomSize(rawValue: p[3]) {
+                return .listeningModeSetting(type: p[1], enabled: p[2] == 0x00, room: room)
+            }
+            if version == .v2, p.count == 3, p[1] == MDRPayload.cinemaType, p[2] <= 0x01 {
+                return .listeningModeSetting(type: p[1], enabled: p[2] == 0x00, room: nil)
+            }
+            return nil
+        case MDRPayload.audioRetStatus, MDRPayload.audioNotifyStatus:
+            // [E3, type, 00 enabled / 01 disabled, (09: error count, codes…)]
+            guard version == .v2, p.count >= 3, p[2] <= 0x01,
+                  [MDRPayload.backgroundMusicType, MDRPayload.cinemaType,
+                   MDRPayload.backgroundMusicWithErrorCodeType].contains(p[1]) else { return nil }
+            return .listeningModeAvailability(type: p[1], available: p[2] == 0x00)
+        case MDRPayload.optimizerRetStatus, MDRPayload.optimizerNotifyStatus:
+            // v1 [83, 01, status, phase]
+            guard version == .v1, p.count == 4, p[1] == 0x01, let phase = NCOptimizerPhase(rawValue: p[3]) else { return nil }
+            return .ncOptimizerPhase(phase)
+        case MDRPayload.optimizerRetParam, MDRPayload.optimizerNotifyParam:
+            // v1 [87, 01, personalType, personalValue, barometricType, barometricValue (atm × 10)]
+            guard version == .v1, p.count == 6, p[1] == 0x01 else { return nil }
+            let personal: Bool? = p[2] == 0x01 ? p[3] == 0x01 : nil
+            let pressure: Double? = p[4] == 0x01 && p[5] > 0 && p[5] <= 10 ? Double(p[5]) / 10 : nil
+            return .ncOptimizerResult(personalMeasured: personal, pressure: pressure)
+        case MDRPayload.playRetStatus, MDRPayload.playNotifyStatus:
+            // [A3, 01, status, playback] (v2 adds music/call)
+            guard p.count >= 4, p[1] == MDRPayload.playbackControllerType,
+                  let state = PlaybackState(rawValue: p[3]) else { return nil }
+            return .playbackState(state)
+        case MDRPayload.playRetParam, MDRPayload.playNotifyParam:
+            // v1 [A7, 01, 20, volume]; v2 [A7, 20, volume]
+            if version == .v1, p.count == 4, p[1] == MDRPayload.playbackControllerType, p[2] == MDRPayload.musicVolumeType {
+                return .volume(Int(p[3]))
+            }
+            if version == .v2, p.count == 3, p[1] == MDRPayload.musicVolumeType { return .volume(Int(p[2])) }
             return nil
         case MDRPayload.systemReply, MDRPayload.systemNotify:
             if version == .v1, p.count == 4, p[1] == 0x05, p[2] == 0x01 { return .speakToChat(p[3] != 0) }
@@ -1031,6 +1362,13 @@ enum SonyPayloadDecoder {
 
     /// v2: `67 <15|17> <x> <on> <ambient> [<wind>] <voice> <level>`
     private static func decodeANCv2(_ p: [UInt8]) -> SonyDeviceEvent? {
+        if p.count == 9, p[1] == SonyANCLayout.noiseAdaptiveSubcode {
+            // [cmd, 19, valueChangeStatus, on, NC 00 / ASM 01, voice, level, autoAmbient, sensitivity]
+            let mode: SoundMode = p[3] == 0x00 ? .off : (p[4] == 0x01 ? .ambientSound : .noiseCancelling)
+            return .noiseAdaptiveSoundMode(mode, focusOnVoice: p[5] != 0, ambientLevel: Int(p[6]),
+                                           adaptive: p[7] == 0x01,
+                                           sensitivity: AdaptiveSensitivity(rawValue: p[8]) ?? .standard)
+        }
         if p.count == 6, p[1] == SonyANCLayout.ambientSeamlessSubcode || p[1] == SonyANCLayout.ambientOnOffSubcode {
             // [cmd, sub, valueChangeStatus, on, voice, level | onOff]
             let mode: SoundMode = p[3] != 0 ? .ambientSound : .off
@@ -1184,6 +1522,15 @@ enum SonyPayloadDecoder {
             return decodePairedDevices(p, kind: kind)
         case MDRPayload.peripheralNotifyExtendedParam:
             return decodePeripheralResult(p)
+        case MDRPayload.safeListeningRetExtendedParam:
+            // [5B, type, level (FF = none), errorCause]
+            guard version == .v2, p.count == 4, p[1] <= 0x03 else { return nil }
+            return .soundPressure(SoundPressureReading(level: p[2] == 0xFF ? nil : Int(p[2]), reasonCode: p[3]))
+        case MDRPayload.systemRetStatusT2, MDRPayload.systemNotifyStatusT2:
+            // [F3, 00, code]
+            guard version == .v2, p.count == 3, p[1] == MDRPayload.wearingStatusType,
+                  let status = WearingStatus(rawValue: p[2]) else { return nil }
+            return .wearingStatus(status)
         default:
             return nil
         }

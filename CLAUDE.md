@@ -79,6 +79,13 @@ packaging/icon/make_icon.py draws the app icon (plain shapes; no SF Symbols, whi
 | Earbud button functions | `F8 06 02 <L> <R>`; get `F6 06` | `F8 03 02 <L> <R>`; get `F6 03` |
 | Sound-mode button cycle | — (FA–FD are Speak-to-Chat settings on v1) | `FC 03 01 <00\|35> 01 00 <cycle>`; get `FA 03` |
 | Touch panel | `D8 D2 01 <on>`; get `D6 D2` | — |
+| Adaptive ambient sound (function `6D`, not `6B`) | — | get `66 19`; set `68 19 01 <on> <ambient?01:00> <voice> <level> <auto 00\|01> <sensitivity 0 std/1 high/2 low>` (9 bytes) |
+| NC Optimizer (function `81`) | start/cancel `84 01 00 <01\|00>`; get `82 01` → `83`/`85 01 <x> <phase 00/01/02/10/11>`; result `86 01` → `87`/`89 01 <01> <fit> <01> <atm×10>` | — (not in any client; left out) |
+| Playback status / keys (function `A1`; v2 `A1`–`A4`) | `A2 01` → `A3`/`A5 01 <x> <1 play/2 pause>`; `A4 01 00 <07 play/01 pause/02 next/03 prev>` | same (reply has a 5th byte) |
+| Volume 0–30 (same functions) | get `A6 01 20`, set `A8 01 20 <v>`; reply `A7`/`A9 01 20 <v>` | get `A6 20`, set `A8 20 <v>`; reply `A7`/`A9 20 <v>` |
+| Listening mode (`E6` + `E4`→type `03` / `EB`→`09`, `E5`→`04`) | — | get `E6 <type>`; BGM `E8 <03\|09> <00 on\|01 off> <room 0-2>`, Cinema `E8 04 <00\|01>`; availability `E2 <type>` → `E3`/`E5 <type> <00 yes\|01 no> [09: errors]`. Check availability right before switching on (a disabled mode can reboot an XM6); others off first |
+| Sound pressure (T2 functions `50`–`53`, type = code − `50`) | — | frame `0E`: `5A <type>` → `5B <type> <dB \| FF> <reason 0 not playing/1 call/2 not worn>` |
+| Wearing status (T2 `F0`, or T1 `F6`/`F1`) | — | frame `0E`: `F2 00` → `F3`/`F5 00 <0 worn/2 L out/3 R out/4 off>` |
 
 Button function codes: off `FF`, sound mode `00` (`35` on wind-noise models; reuse the code the headset reports), playback `20`, volume `10`.
 
@@ -87,6 +94,7 @@ Button function codes: off `FF`, sound mode `00` (`35` on wind-noise models; reu
 - Connect / disconnect / forget: `3C <kind> <01 | 00 | 02> <MAC>`; result `3D <kind> <action> <result> <MAC>` (result low nibble: 0 ok, 1 error, 2 in progress, 3 busy).
 - Play audio from a device: `3C 01 <MAC>`; result `3D 01 <0 ok | 1 fail | 2 in call | 3 no A2DP | 4 voice assistant> <MAC>`.
 - Button controls and multipoint are probed: nil in `SonyDeviceStatus` (hidden in the UI) until the headset answers.
+- Adaptive ambient sound, NC Optimizer, listening modes, playback/volume, sound pressure and wearing status are asked for only when the function list has them (never probed), and stay nil until the headset answers. Sources: libmdr's protocol definitions and packet captures (all), Gadgetbridge (v1 optimizer, v1 volume).
 
 Ambient level is 1…20. EQ preset codes are in `SonyEQPreset`. Models without noise cancelling (WF-C510 ambient-only; WF-C500, WH-CH520 neither) are listed in `SoundControlSupport.forModel`.
 
