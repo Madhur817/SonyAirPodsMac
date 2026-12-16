@@ -1,0 +1,120 @@
+//
+//  ConnectionHUDView.swift
+//  SonyAirPodsMac
+//
+//  The floating AirPods-style banner shown on connect and on mode changes.
+//  Hosted in a borderless, non-activating NSPanel by ConnectionHUDController
+//  (AppDelegate.swift).
+//
+
+import SwiftUI
+
+enum HUDReason: Equatable {
+    case connected
+    case modeChanged
+}
+
+struct ConnectionHUDView: View {
+    @ObservedObject var state: SonyHeadphoneState
+    let reason: HUDReason
+
+    static let size = CGSize(width: 340, height: 92)
+
+    var body: some View {
+        HStack(spacing: 14) {
+            BatteryRing(reading: state.primaryBattery,
+                        symbolName: state.deviceForm.symbolName,
+                        diameter: 56)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(reason == .connected ? "Connected" : "Sound Mode")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(state.deviceName.isEmpty ? "Sony Headphones" : state.deviceName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 5) {
+                    Image(systemName: state.soundMode.symbolName)
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(state.soundMode.displayName)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(reason == .modeChanged ? Color.accentColor : Color.secondary)
+            }
+
+            Spacer(minLength: 0)
+
+            if let battery = state.primaryBattery {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(battery.level)%")
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                    if battery.isCharging {
+                        Label("Charging", systemImage: "bolt.fill")
+                            .labelStyle(.titleAndIcon)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow, cornerRadius: 22))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        var parts = [state.deviceName, reason == .connected ? "connected" : "sound mode changed",
+                     state.soundMode.displayName]
+        if let battery = state.primaryBattery {
+            parts.append("battery \(battery.level) percent" + (battery.isCharging ? ", charging" : ""))
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// Circular battery gauge with the device glyph in the middle.
+struct BatteryRing: View {
+    let reading: BatteryReading?
+    let symbolName: String
+    var diameter: CGFloat = 56
+    var lineWidth: CGFloat = 5
+
+    private var fraction: CGFloat {
+        guard let level = reading?.level else { return 0 }
+        return CGFloat(min(max(level, 0), 100)) / 100
+    }
+
+    private var ringColor: Color {
+        guard let reading = reading else { return .secondary }
+        if reading.isCharging { return .green }
+        if reading.level <= 10 { return .red }
+        if reading.level <= 20 { return .orange }
+        return .green
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.12), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.6), value: fraction)
+            Image(systemName: symbolName)
+                .font(.system(size: diameter * 0.36, weight: .regular))
+                .foregroundStyle(.primary)
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityHidden(true)
+    }
+}
