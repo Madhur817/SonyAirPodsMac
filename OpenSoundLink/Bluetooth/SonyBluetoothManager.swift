@@ -132,6 +132,15 @@ final class SonyBluetoothManager: NSObject {
     func setConnectionPriority(_ value: ConnectionPriority) { session?.setConnectionPriority(value) }
     func setSpeakToChatOptions(_ options: SpeakToChatOptions) { session?.setSpeakToChatOptions(options) }
 
+    /// Sends the settings of `scene` this headset has and skips the rest.
+    /// Does nothing without a headset; while the control channel reconnects
+    /// the changes wait in the session's queue, like the setters above.
+    func applyScene(_ scene: SoundScene) {
+        guard state.isDeviceConnected, let session = session else { return }
+        ensureControlChannel()
+        session.apply(scene)
+    }
+
     // Device settings
     func setAutoPowerOff(_ id: UInt8) { session?.setAutoPowerOff(id) }
     func setAutoPause(_ enabled: Bool) { session?.setAutoPause(enabled) }

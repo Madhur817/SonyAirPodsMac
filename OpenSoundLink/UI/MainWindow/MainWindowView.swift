@@ -3,21 +3,23 @@
 //  OpenSoundLink
 //
 //  The app window, laid out like System Settings: the connected device at
-//  the top of the sidebar, sections with coloured icons under it, and pages
-//  built from grouped forms. The popover stays small; everything else lives
-//  here.
+//  the top of the sidebar, sections with coloured icons under it (Scenes,
+//  Sound, Voice, Controls, Connections, Settings, Activity, About), and
+//  pages built from grouped forms. The popover stays small; everything
+//  else lives here.
 //
 
 import SwiftUI
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case device, sound, voice, controls, devices, settings, activity, about
+    case device, scenes, sound, voice, controls, devices, settings, activity, about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .device: return "My Device"
+        case .scenes: return "Scenes"
         case .sound: return "Sound"
         case .voice: return "Voice"
         case .controls: return "Controls"
@@ -31,6 +33,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .device: return "headphones"
+        case .scenes: return "theatermasks.fill"
         case .sound: return "speaker.wave.2.fill"
         case .voice: return "bubble.left.and.bubble.right.fill"
         case .controls: return "hand.tap.fill"
@@ -45,9 +48,10 @@ enum MainSection: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .device: return .gray
+        case .scenes: return .indigo
         case .sound: return .pink
         case .voice: return .orange
-        case .controls: return .indigo
+        case .controls: return .gray
         case .devices: return .blue
         case .settings: return .gray
         case .activity: return .green
@@ -76,6 +80,7 @@ struct MainWindowView: View {
     @ObservedObject var router: MainWindowRouter
     let manager: SonyBluetoothManager
     let updater: UpdateController
+    let scenes: SceneStore
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
@@ -119,7 +124,8 @@ struct MainWindowView: View {
     }
 
     private var availableSections: [MainSection] {
-        var sections: [MainSection] = [.device]
+        // Scenes can be edited without headphones; applying one needs them.
+        var sections: [MainSection] = [.device, .scenes]
         guard state.isDeviceConnected else { return sections + MainSection.appSections }
         let status = state.status
         if state.supportsEqualizer != false || state.supportsDSEE != false || status.connectionPriority != nil {
@@ -144,6 +150,7 @@ struct MainWindowView: View {
     private var detail: some View {
         switch router.selection ?? .device {
         case .device: MyDevicePage(state: state, manager: manager)
+        case .scenes: ScenesPage(state: state, scenes: scenes, manager: manager)
         case .sound: SoundPage(state: state, manager: manager)
         case .voice: VoicePage(state: state, manager: manager)
         case .controls: ControlsPage(state: state, manager: manager)

@@ -140,6 +140,9 @@ enum SonyIntent {
     case setSpeakToChat(Bool)
     case setEqualizerPreset(UInt8)
     case setEqualizerBands([Int], clearBass: Int?)
+    /// A scene's equalizer: the preset, then its band levels. One intent, so
+    /// a queued scene doesn't lose the preset to the bands (same key).
+    case setEqualizerPresetAndBands(UInt8, bands: [Int], clearBass: Int?)
     case setConnectionPriority(ConnectionPriority)
     case setSpeakToChatOptions(SpeakToChatOptions)
     case setAutoPowerOff(UInt8)
@@ -162,7 +165,7 @@ enum SonyIntent {
         case .applySoundMode: return "soundMode"
         case .setUpscaling: return "upscaling"
         case .setSpeakToChat: return "speakToChat"
-        case .setEqualizerPreset, .setEqualizerBands: return "equalizer"
+        case .setEqualizerPreset, .setEqualizerBands, .setEqualizerPresetAndBands: return "equalizer"
         case .setConnectionPriority: return "connectionPriority"
         case .setSpeakToChatOptions: return "speakToChatOptions"
         case .setAutoPowerOff: return "autoPowerOff"
@@ -514,6 +517,70 @@ final class SonyDeviceSession {
         perform(.setSpeakToChatOptions(options))
     }
 
+    // MARK: Scenes
+
+    /// Applies every setting of `scene` this headset has (see
+    /// `SoundScene.settingsToApply(for:)`) and leaves the rest alone. The
+    /// sound mode, ambient level and Focus on Voice go out as one ANC
+    /// command, the equalizer preset and its band levels as one intent.
+    /// While the channel is closed the changes wait in the queue like any
+    /// other and are sent after the next handshake.
+    func apply(_ scene: SoundScene) {
+        let settings = scene.settingsToApply(for: status)
+        if let missing = scene.unavailableSummary(for: status) {
+            trace("scene \"\(scene.name)\": this headset has no \(missing); skipped")
+        }
+        guard !settings.isEmpty else { return }
+        trace("user: scene \"\(scene.name)\" (\(scene.summary))")
+
+        var updated = status
+        var appliesSoundMode = false
+        var preset: UInt8?
+        var bands: (levels: [Int], clearBass: Int?)?
+        var upscaling: Bool?
+        var speakToChat: Bool?
+        for setting in settings {
+            switch setting {
+            case .soundMode(let mode):
+                updated.soundMode = mode
+                appliesSoundMode = true
+            // Like setAmbientLevel(_:): these only go out in Ambient Sound.
+            case .ambientLevel(let level):
+                updated.ambientLevel = level
+                if updated.soundMode == .ambientSound { appliesSoundMode = true }
+            case .focusOnVoice(let enabled):
+                updated.focusOnVoice = enabled
+                if updated.soundMode == .ambientSound { appliesSoundMode = true }
+            case .equalizerPreset(let id):
+                preset = id
+                updated.equalizerPresetID = id
+                if let known = SonyEQPreset(rawValue: id) { updated.equalizerPreset = known }
+            case let .equalizerBands(levels, clearBass):
+                bands = (levels, clearBass)
+                updated.equalizerBands = levels
+                if clearBass != nil { updated.clearBass = clearBass }
+            case .dsee(let enabled):
+                upscaling = enabled
+                updated.dseeEnabled = enabled
+            case .speakToChat(let enabled):
+                speakToChat = enabled
+                updated.speakToChatEnabled = enabled
+            }
+        }
+        status = updated
+
+        if appliesSoundMode { perform(.applySoundMode) }
+        if let preset = preset {
+            if let bands = bands {
+                perform(.setEqualizerPresetAndBands(preset, bands: bands.levels, clearBass: bands.clearBass))
+            } else {
+                perform(.setEqualizerPreset(preset))
+            }
+        }
+        if let enabled = upscaling { perform(.setUpscaling(enabled)) }
+        if let enabled = speakToChat { perform(.setSpeakToChat(enabled)) }
+    }
+
     // MARK: Device settings
 
     func setAutoPowerOff(_ id: UInt8) {
@@ -671,6 +738,14 @@ final class SonyDeviceSession {
             engine.send(SonyCommand.setEqualizerBands(bands, clearBass: clearBass, capability: capability,
                                                       presetID: status.equalizerPresetID ?? SonyEQPreset.manual.rawValue,
                                                       version: version))
+        case let .setEqualizerPresetAndBands(id, bands, clearBass):
+            // v1 writes band levels to its editable preset without selecting
+            // it, so the preset always goes first.
+            let type = equalizerType ?? SonyCommand.defaultEqualizerType(version: version)
+            engine.send(SonyCommand.setEqualizerPreset(id: id, type: type))
+            guard let capability = status.equalizer, bands.count == capability.bandCount else { return }
+            engine.send(SonyCommand.setEqualizerBands(bands, clearBass: clearBass, capability: capability,
+                                                      presetID: id, version: version))
         case .setConnectionPriority(let value):
             engine.send(SonyCommand.setConnectionPriority(value, version: version))
         case .setSpeakToChatOptions(let options):

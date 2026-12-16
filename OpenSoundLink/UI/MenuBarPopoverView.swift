@@ -4,8 +4,9 @@
 //
 //  Control Center–style popover, like the AirPods controls: device header
 //  with battery rings, sound-mode pills, ambient level, EQ preset, DSEE,
-//  Speak-to-Chat, button controls and the multipoint device list.
-//  Settings… opens the main window for everything else.
+//  Speak-to-Chat, scenes (once there are any), button controls and the
+//  multipoint device list. Settings… opens the main window for everything
+//  else.
 //
 
 import SwiftUI
@@ -15,6 +16,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var state: SonyHeadphoneState
     let manager: SonyBluetoothManager
     @ObservedObject var updater: UpdateController
+    @ObservedObject var scenes: SceneStore
     var onOpenMainWindow: () -> Void = {}
     /// Opens Settings, where the Updates section offers the new version.
     var onOpenUpdates: () -> Void = {}
@@ -39,6 +41,9 @@ struct MenuBarPopoverView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 settingsSection
+                if !scenes.scenes.isEmpty {
+                    scenesSection
+                }
                 if state.hasButtonControls {
                     controlsSection
                 }
@@ -226,6 +231,47 @@ struct MenuBarPopoverView: View {
         }
         .toggleStyle(.switch)
         .controlSize(.mini)
+    }
+
+    // MARK: Scenes
+
+    /// One click applies a scene; they're edited in the main window.
+    private var scenesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Scenes")
+            ForEach(scenes.scenes) { scene in
+                sceneRow(scene)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
+    private func sceneRow(_ scene: SoundScene) -> some View {
+        let isActive = scene.isActive(on: state.status)
+        let canApply = !scene.settingsToApply(for: state.status).isEmpty
+        return Button {
+            manager.applyScene(scene)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                    .frame(width: 20)
+                Text(scene.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canApply)
+        .opacity(canApply ? 1 : 0.45)
+        .help(canApply ? scene.summary : "Nothing in this scene applies to these headphones")
+        .accessibilityLabel("Apply scene \(scene.name)")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     // MARK: Button controls

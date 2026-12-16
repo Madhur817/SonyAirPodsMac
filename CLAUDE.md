@@ -4,8 +4,9 @@
 Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLink: a free (GPL-3.0), lightweight, native macOS menu-bar companion for wireless headphones that replicates the seamless UX of Apple's AirPods on macOS. It supports Sony headphones and earbuds today (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N). The name is deliberately neither Sony- nor Mac-specific: other brands and platforms may follow.
 
 ## 1. Product & UX Requirements
-- **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + an `NSPopover` in the style of the AirPods controls in Control Center: device header with battery rings (L/R/Case), sound-mode pills, ambient level, EQ, DSEE, Speak-to-Chat, button controls, paired devices, then Settings… and Quit. The icon hides while no headphones are connected (setting, on by default).
-- **Main window** (`MainWindowController`, opened from the popover's Settings…, ⌘, or by reopening the app), laid out like System Settings: the device at the top of the sidebar (like the Apple Account row; selecting it shows My Device), then Sound, Voice, Controls, Connections, Settings, Activity, About with coloured icon tiles. Pages are grouped `Form`s with standard controls; the page title sits in the title bar. My Device shows a small, static device glyph (SF Symbol, no Sony artwork) with the batteries. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
+- **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + an `NSPopover` in the style of the AirPods controls in Control Center: device header with battery rings (L/R/Case), sound-mode pills, ambient level, EQ, DSEE, Speak-to-Chat, button controls, paired devices, a Scenes card once scenes exist, then Settings… and Quit. The icon hides while no headphones are connected (setting, on by default).
+- **Main window** (`MainWindowController`, opened from the popover's Settings…, ⌘, or by reopening the app), laid out like System Settings: the device at the top of the sidebar (like the Apple Account row; selecting it shows My Device), then Scenes, Sound, Voice, Controls, Connections, Settings, Activity, About with coloured icon tiles. Pages are grouped `Form`s with standard controls; the page title sits in the title bar. My Device shows a small, static device glyph (SF Symbol, no Sony artwork) with the batteries. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
+- **Scenes:** named sets of sound settings (sound mode with ambient level and Focus on Voice, EQ preset with the band levels of an editable preset, DSEE, Speak-to-Chat), kept as a JSON array in UserDefaults (`savedScenes`). A scene saves only what the headset reports. Applying one sends what the current headset has (support not reported yet counts as present, as elsewhere in the UI) through the session, so it queues while the channel reconnects, and skips the rest. Edited on the Scenes page; the popover only shows buttons that apply them, and only while a headset is connected.
 - **Native look:** system accent colour and standard controls, no custom colour theme or 3D model. `NSVisualEffectView` (`.popover` / `.hudWindow`), SF Symbols (`headphones` / `earbuds`).
 - **Floating connection HUD:** a borderless, non-activating `NSPanel` at the top-right of the active screen, showing the device name and glyph, a battery ring with %, and the sound mode. It dismisses itself after 3.0 s.
 - **Global shortcut ⌥⌘A** cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD.
@@ -16,7 +17,7 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLi
 - The Xcode project is generated from `project.yml` (XcodeGen). Never commit the `.xcodeproj`.
 - `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`.
 - Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon.
-- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
+- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`, plus the scene logic `Scenes/SoundScene.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. `SonyMDRCore`'s path is the whole `OpenSoundLink/` folder: add new top-level items there to its `exclude` list, or SwiftPM warns about unhandled files. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
 
 ## 3. Architecture
 ```text
@@ -26,12 +27,14 @@ OpenSoundLink/
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
 │                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
+├── Scenes/       SoundScene.swift (model, what a scene saves and sends, JSON storage; Foundation-only),
+│                 SceneStore.swift (ObservableObject; main thread only)
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
-│                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, SettingsPages)
+│                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, ScenesPage, SettingsPages)
 ├── Updates/      UpdateController.swift (@MainActor: check, download, verify, install, relaunch),
 │                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
+Tests/OpenSoundLinkTests/   protocol, session and scene tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template (filled in by the Release workflow)
 packaging/icon/make_icon.py draws the app icon (plain shapes; no SF Symbols, which their licence bars from app icons) into OpenSoundLink/Assets.xcassets

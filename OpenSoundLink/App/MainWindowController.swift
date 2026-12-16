@@ -14,6 +14,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let state: SonyHeadphoneState
     private let manager: SonyBluetoothManager
     private let updater: UpdateController
+    private let scenes: SceneStore
     let router = MainWindowRouter()
     private var window: NSWindow?
 
@@ -21,10 +22,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// default size once instead of a frame saved for the old layout.
     private static let frameAutosaveName = "MainWindowSettingsLayout"
 
-    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, updater: UpdateController) {
+    init(state: SonyHeadphoneState, manager: SonyBluetoothManager, updater: UpdateController, scenes: SceneStore) {
         self.state = state
         self.manager = manager
         self.updater = updater
+        self.scenes = scenes
         super.init()
     }
 
@@ -58,7 +60,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 700, height: 480)
         window.contentViewController = NSHostingController(
-            rootView: MainWindowView(state: state, router: router, manager: manager, updater: updater)
+            rootView: MainWindowView(state: state, router: router, manager: manager, updater: updater,
+                                     scenes: scenes)
         )
         window.setFrameAutosaveName(Self.frameAutosaveName)
         if !window.setFrameUsingName(Self.frameAutosaveName) { window.center() }

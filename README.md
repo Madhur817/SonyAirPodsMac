@@ -17,6 +17,7 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
   - **Controls:** what each earbud's button does, which modes the sound-mode button steps through, wearing detection, automatic power off
   - **Connections:** the devices the headset is paired with (connect, disconnect, choose which one plays audio), keep audio on this Mac, pairing mode
   - **Activity:** a live log of the Bluetooth traffic, to attach to bug reports
+- **Scenes:** save the current sound settings under a name (sound mode and ambient level, EQ preset or your own band levels, DSEE, Speak-to-Chat) and switch between scenes in one click, on the Scenes page or from the menu bar popover. A scene keeps only what your headset reports, and applying it to other headphones skips what they lack.
 - **Connected banner:** when the headset connects, a banner shows its battery and sound mode, then fades out after 3 s.
 - **⌥⌘A** cycles the sound modes from any app.
 - **Updates:** checks GitHub for a new release about once a day and installs it in place (you can turn that off).
@@ -46,7 +47,7 @@ Choose your signing team under *Signing & Capabilities*, then Run. The app isn't
 
 ## Tests
 
-The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, and `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
+The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), and scenes (what a scene saves and sends, and how scenes are stored). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
@@ -67,13 +68,14 @@ OpenSoundLink/
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
 │                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift
+├── Scenes/       SoundScene.swift (what a scene saves and sends, storage; Foundation-only), SceneStore.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
 ├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
 │                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
-Tests/OpenSoundLinkTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
+Tests/OpenSoundLinkTests/   protocol, session and scene tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template, filled in by the Release workflow
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets

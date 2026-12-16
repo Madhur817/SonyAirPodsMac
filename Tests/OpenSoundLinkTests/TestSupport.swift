@@ -105,6 +105,8 @@ final class FakeSonyHeadset: SonyTransport {
     var nextPeripheralResult: UInt8?
     var eqPreset: UInt8 = 0x00
     var eqSteps: [UInt8] = [10, 10, 10, 10, 10, 10]
+    var dsee = false
+    var speakToChat = false
     var connectionPriority: UInt8 = 0x00
     var stcSensitivity: UInt8 = 0x00
     var stcTimeout: UInt8 = 0x01
@@ -468,7 +470,11 @@ final class FakeSonyHeadset: SonyTransport {
 
         case MDRPayload.upscalingGet:
             guard model.answersFeatureQueries, p[1] == (v1 ? 0x02 : 0x01) else { return [] }
-            return [v1 ? [MDRPayload.upscalingReply, 0x02, 0x00, 0x00] : [MDRPayload.upscalingReply, 0x01, 0x00]]
+            return [dseeState(MDRPayload.upscalingReply)]
+        case MDRPayload.upscalingSet:
+            guard model.answersFeatureQueries, p[1] == (v1 ? 0x02 : 0x01), p.count == (v1 ? 4 : 3) else { return [] }
+            dsee = p.last == 0x01
+            return [dseeState(MDRPayload.upscalingNotify)]
         case MDRPayload.systemGet where p[1] == (v1 ? 0x06 : 0x03):
             guard model.hasButtonFunctions else { return [] }
             return [buttonState(MDRPayload.systemReply)]
@@ -480,7 +486,11 @@ final class FakeSonyHeadset: SonyTransport {
             return [buttonState(MDRPayload.systemNotify)]
         case MDRPayload.systemGet:
             guard model.answersFeatureQueries, p[1] == (v1 ? 0x05 : 0x0C) else { return [] }
-            return [v1 ? [MDRPayload.systemReply, 0x05, 0x01, 0x00] : [MDRPayload.systemReply, 0x0C, 0x01, 0x01]]
+            return [speakToChatState(MDRPayload.systemReply)]
+        case MDRPayload.systemSet where p[1] == (v1 ? 0x05 : 0x0C):
+            guard model.answersFeatureQueries, p.count == 4 else { return [] }
+            speakToChat = v1 ? p[3] == 0x01 : p[2] == 0x00
+            return [speakToChatState(MDRPayload.systemNotify)]
         case MDRPayload.ambientButtonGet where !v1:
             guard model.hasAmbientButtonCycle, p[1] == 0x03 else { return [] }
             return [ambientButtonState(MDRPayload.ambientButtonReply)]
@@ -502,6 +512,15 @@ final class FakeSonyHeadset: SonyTransport {
         default:
             return []
         }
+    }
+
+    private func dseeState(_ code: UInt8) -> [UInt8] {
+        model.version == .v1 ? [code, 0x02, 0x00, dsee ? 1 : 0] : [code, 0x01, dsee ? 1 : 0]
+    }
+
+    /// v2 inverts the flag (0x00 = on).
+    private func speakToChatState(_ code: UInt8) -> [UInt8] {
+        model.version == .v1 ? [code, 0x05, 0x01, speakToChat ? 1 : 0] : [code, 0x0C, speakToChat ? 0 : 1, 0x01]
     }
 
     private func stcOptions(_ code: UInt8) -> [UInt8] {
