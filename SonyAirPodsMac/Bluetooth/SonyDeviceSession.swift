@@ -205,7 +205,7 @@ final class SonyDeviceSession {
         /// Pin to this Mac: don't switch back more often than this.
         var pinCooldown: TimeInterval = 5.0
         /// Stop showing "Connecting…" if the transport never reports back.
-        var openTimeout: TimeInterval = 30.0
+        var openTimeout: TimeInterval = 60.0
     }
 
     // MARK: Outputs

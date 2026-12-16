@@ -51,7 +51,9 @@ final class SonyBluetoothManager: NSObject {
     private var isOpeningChannel = false
     private var openTimeout: DispatchWorkItem?
     private var sdpTimeout: DispatchWorkItem?
-    private let channelOpenTimeout: TimeInterval = 8
+    private let channelOpenTimeout: TimeInterval = 15
+    private let openPollInterval: TimeInterval = 0.5
+    private var openStartedAt: Date?
     private let sdpQueryTimeout: TimeInterval = 10
 
     // MARK: Init
@@ -232,6 +234,8 @@ final class SonyBluetoothManager: NSObject {
         isOpeningChannel = false
         openTimeout?.cancel()
         sdpTimeout?.cancel()
+        backgroundRetry?.cancel()
+        backgroundRetries = 0
     }
 
     // MARK: SDP
@@ -354,10 +358,28 @@ final class SonyBluetoothManager: NSObject {
         armOpenTimeout()
     }
 
+    /// Waits for the open to finish. Besides the delegate callback, polls
+    /// `isOpen()`: on some systems the completion callback never arrives
+    /// even though the channel opened.
     private func armOpenTimeout() {
         openTimeout?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in
+        openStartedAt = Date()
+        scheduleOpenPoll()
+    }
+
+    private func scheduleOpenPoll() {
+        let poll = DispatchWorkItem { [weak self] in
             guard let self = self, self.isOpeningChannel else { return }
+            if let open = self.channel, open.isOpen() {
+                self.log("RFCOMM channel is open (completion callback missed)")
+                self.channelDidOpen(open)
+                return
+            }
+            let waited = Date().timeIntervalSince(self.openStartedAt ?? Date())
+            guard waited >= self.channelOpenTimeout else {
+                self.scheduleOpenPoll()
+                return
+            }
             self.log("RFCOMM open timed out after \(Int(self.channelOpenTimeout)) s")
             self.isOpeningChannel = false
             if let stale = self.channel {
@@ -366,11 +388,34 @@ final class SonyBluetoothManager: NSObject {
             }
             self.channelOpenFailed(status: kIOReturnTimeout)
         }
-        openTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + channelOpenTimeout, execute: timeout)
+        openTimeout = poll
+        DispatchQueue.main.asyncAfter(deadline: .now() + openPollInterval, execute: poll)
+    }
+
+    /// After giving up, try again quietly while the headset stays connected:
+    /// the control channel often frees up a little later.
+    private var backgroundRetry: DispatchWorkItem?
+    private var backgroundRetries = 0
+    private let maxBackgroundRetries = 4
+
+    private func scheduleBackgroundRetry() {
+        backgroundRetry?.cancel()
+        guard backgroundRetries < maxBackgroundRetries else { return }
+        backgroundRetries += 1
+        let delay = 10.0 * Double(backgroundRetries)
+        log("will retry the control channel in \(Int(delay)) s")
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self = self, let device = self.device, device.isConnected(),
+                  self.channel == nil, !self.isOpeningChannel else { return }
+            self.session?.refreshStatus()
+        }
+        backgroundRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
     }
 
     private func channelDidOpen(_ rfcommChannel: IOBluetoothRFCOMMChannel) {
+        backgroundRetry?.cancel()
+        backgroundRetries = 0
         isOpeningChannel = false
         openTimeout?.cancel()
         channel = rfcommChannel
@@ -396,8 +441,21 @@ final class SonyBluetoothManager: NSObject {
         } else {
             openAttempts = 0
             candidateIndex = 0
-            session?.transportDidFailToOpen("Couldn't open the headset's control channel (\(status)).")
+            let busy = status == kIOReturnTimeout
+                ? "The headset didn't answer. If the Sony app is open on your phone, close it, then click Reconnect."
+                : "Couldn't open the headset's control channel (\(status))."
+            session?.transportDidFailToOpen(busy)
+            scheduleBackgroundRetry()
         }
+    }
+
+    /// The channel being opened, even if IOBluetooth hands back a different
+    /// object for it than `openRFCOMMChannelAsync` did.
+    private func isExpected(_ rfcommChannel: IOBluetoothRFCOMMChannel) -> Bool {
+        if channel == nil { return true }
+        guard candidates.indices.contains(candidateIndex) else { return false }
+        return rfcommChannel.getChannelID() == candidates[candidateIndex].channelID
+            && rfcommChannel.getDevice() == device
     }
 
     private func log(_ message: String) {
@@ -444,7 +502,7 @@ extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
     func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         // May arrive before openRFCOMMChannelAsync has returned the channel.
         guard let rfcommChannel = rfcommChannel,
-              rfcommChannel === channel || (isOpeningChannel && channel == nil) else { return }
+              rfcommChannel === channel || (isOpeningChannel && isExpected(rfcommChannel)) else { return }
         guard isOpeningChannel else { return } // already handled
         if error == kIOReturnSuccess {
             channelDidOpen(rfcommChannel)
