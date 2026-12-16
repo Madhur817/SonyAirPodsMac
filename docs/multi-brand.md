@@ -628,8 +628,10 @@ The OPPO core is tested against a simulated pair built from the documented frame
 - Noise-control writes and read-back on each table entry other than the Buds 4 and Air7 Pro, whose owners already confirmed them upstream. The flat (Buds Z2 / Enco X) and Nord Buds 3 Pro layouts come only from the vendor model list.
 - EQ preset ids per model, and the `0x0504` change report.
 - Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports.
+- That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
+- Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
 
-#### Help us map your earbuds
+### Help us map your earbuds
 
 A model whose EQ ids no source has (the realme Buds T110 and T01 today) can be mapped with one log:
 
@@ -639,8 +641,6 @@ A model whose EQ ids no source has (the realme Buds T110 and T01 today) can be m
 4. Paste the log with your list of presets in a GitHub issue. With the ids, the presets get added to the table.
 
 If the phone and the Mac can't both be connected, pick the preset on the phone, then connect the Mac: the id read at connect is logged the same way (`(read)`).
-- That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
-- Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
 
 ### Nothing and CMF
 
