@@ -44,7 +44,12 @@ enum UpdatePackage {
         let mountPoint = mountParent.appendingPathComponent("Mount-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: mountPoint, withIntermediateDirectories: true)
 
-        try attach(diskImage, at: mountPoint)
+        do {
+            try attach(diskImage, at: mountPoint)
+        } catch {
+            try? fileManager.removeItem(at: mountPoint)
+            throw error
+        }
         defer {
             detach(mountPoint, log: log)
             // Only removes the folder once nothing is mounted on it.
