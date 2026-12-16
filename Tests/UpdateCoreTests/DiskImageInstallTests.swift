@@ -126,7 +126,9 @@ final class DiskImageInstallTests: XCTestCase {
                                    under work: URL) throws {
         // A real app outside the package…
         XCTAssertEqual(app.lastPathComponent, "\(appName).app")
-        XCTAssertTrue(app.path.hasPrefix(work.path))
+        // (/var is /private/var: compare resolved paths.)
+        XCTAssertTrue(app.resolvingSymlinksInPath().path.hasPrefix(work.resolvingSymlinksInPath().path),
+                      "\(app.path) isn't under \(work.path)")
         XCTAssertTrue(FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/MacOS/\(appName)").path))
         // …that passes the updater's checks.
         let info = try UpdatePackage.infoDictionary(ofAppAt: app)
