@@ -61,7 +61,7 @@ The updater's logic (version ordering, release JSON, asset and checksum selectio
 
 ## Releasing
 
-Push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the **Release** workflow with a version (tick **dry_run** to only build and package). It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.dmg` (what people download) and `OpenSoundLink-<version>.zip` (what the in-app updater downloads), each with a `.sha256`, with generated release notes followed by install steps. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without it, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
+First add `packaging/release-notes/<version>.md` saying what's new: the in-app updater shows its first 400 characters. Then push a version tag (`git tag v1.2.0 && git push origin v1.2.0`) or run the **Release** workflow with a version (tick **dry_run** to only build and package). It runs the tests, builds a universal app with that version and publishes `OpenSoundLink-<version>.dmg` (what people download) and `OpenSoundLink-<version>.zip` (what the in-app updater downloads), each with a `.sha256`, with those notes, GitHub's generated list of changes and install steps. A version with a suffix (`1.3.0-beta.1`) becomes a pre-release, which the updater skips. To keep the Homebrew cask current, create a `homebrew-tap` repository under the same owner and add a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: read and write* on that repository); without it, that step is skipped. Keep the bundle identifier the same from release to release: the updater won't install an app with a different one.
 
 ## Layout
 
@@ -76,13 +76,15 @@ OpenSoundLink/
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
 ├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
-│                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only)
+│                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only),
+│                 ApplicationMover.swift ("Move to Applications"), InstallLocation.swift (its decisions)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
 Tests/OpenSoundLinkTests/   protocol, session and scene tests, FakeSonyHeadset (TestSupport.swift)
 Tests/UpdateCoreTests/      updater logic tests
 packaging/homebrew/         cask template, filled in by the Release workflow
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
+packaging/release-notes/    <version>.md: the hand-written start of each release's notes
 ```
 
 ## How the connection works

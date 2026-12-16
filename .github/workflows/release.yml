@@ -211,6 +211,44 @@ jobs:
           cat "dist/$TOKEN.rb"
           echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
 
+      - name: Write the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP: ${{ steps.version.outputs.zip }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          # In order: packaging/release-notes/<version>.md, written by hand
+          # (the updater shows the first 400 characters of the notes as its
+          # summary, so it should open with what's new); GitHub's generated
+          # list of changes (only a "Full Changelog" link when no pull request
+          # was merged); how to install, which the updater's summary skips.
+          # Kept in the build artifact, so a dry run shows them too.
+          NOTES_FILE="packaging/release-notes/$VERSION.md"
+          NOTES="dist/release-notes.md"
+          : > "$NOTES"
+          if [ -f "$NOTES_FILE" ]; then
+            cat "$NOTES_FILE" >> "$NOTES"
+            echo >> "$NOTES"
+          else
+            echo "::warning::There's no $NOTES_FILE, so the release notes are only GitHub's generated list"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body >> "$NOTES"
+          cat >> "$NOTES" <<INSTALL
+
+          ## Install
+
+          **Download \`$DMG\`**, open it and drag $APP_NAME onto Applications. Opened from anywhere else, $APP_NAME offers to move itself there.
+
+          The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**.
+
+          \`$ZIP\` holds the same app for the in-app updater (and anyone who prefers a zip). Each file has a \`.sha256\` next to it.
+          INSTALL
+          cat "$NOTES"
+
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.APP_NAME }}-${{ steps.version.outputs.version }}
@@ -243,24 +281,10 @@ jobs:
             # 1.3.0-beta.1 and the like are pre-releases, which the updater skips.
             PRERELEASE=""
             case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
-            # GitHub's generated list of changes, then how to install. The
-            # updater shows the start of the notes and skips the Install section.
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > notes.md
-            cat >> notes.md <<NOTES
-
-          ## Install
-
-          **Download \`$DMG\`**, open it and drag $APP_NAME onto Applications. Opened from anywhere else, $APP_NAME offers to move itself there.
-
-          The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**.
-
-          \`$ZIP\` holds the same app for the in-app updater (and anyone who prefers a zip). Each file has a \`.sha256\` next to it.
-          NOTES
             gh release create "$TAG" "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$APP_NAME $VERSION" \
-              --notes-file notes.md \
+              --notes-file dist/release-notes.md \
               --target "$GITHUB_SHA" \
               ${PRERELEASE:+"$PRERELEASE"}
           fi
