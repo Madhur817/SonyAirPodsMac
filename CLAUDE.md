@@ -4,7 +4,8 @@
 Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain a lightweight, zero-Dock, native macOS menu-bar companion app for Sony wireless headphones and earbuds (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, LinkBuds, WH-CH720N) that replicates the seamless UX of Apple's AirPods on macOS.
 
 ## 1. Product & UX Requirements
-- **Menu bar only** (`LSUIElement = true`): `NSStatusBar` + `NSPopover`, no Dock icon, no app window.
+- **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + a deliberately minimal `NSPopover` (device, battery, sound mode, ambient level, EQ, DSEE, Speak-to-Chat, Settings, Quit). The icon hides while no headphones are connected (setting, on by default).
+- **Main window** (`MainWindowController`, opened from the popover's Settings, ⌘, or by reopening the app): sidebar with My Device (3D SceneKit render of the device built from primitives, no Sony artwork), Sound, Voice, Controls, Connections, Settings, Activity, About. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
 - **Control Center look:** `NSVisualEffectView` (`.popover` / `.hudWindow`), rounded pill controls, SF Symbols (`headphones` / `earbuds`).
 - **Floating connection HUD:** a borderless, non-activating `NSPanel` at the top-right of the active screen, showing the device name and glyph, a battery ring with %, and the sound mode. It dismisses itself after 3.0 s.
 - **Global shortcut ⌥⌘A** cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD.
@@ -75,10 +76,21 @@ Button function codes: off `FF`, sound mode `00` (`35` on wind-noise models; reu
 
 Ambient level is 1…20. EQ preset codes are in `SonyEQPreset`. Models without noise cancelling (WF-C510 ambient-only; WF-C500, WH-CH520 neither) are listed in `SoundControlSupport.forModel`.
 
-### 4.6 Idle disconnect and silent reconnect
-Sony closes idle RFCOMM channels while A2DP stays up. `rfcommChannelClosed` sets `isRFCOMMChannelOpen = false` but keeps `isDeviceConnected` while `device.isConnected()`. The channel reopens on popover open, hotkey or any control change. Queued intents (one per kind, newest wins) are sent after the new handshake. A sound-mode change waits for the first ANC reply when the layout isn't known yet, with a 1.5 s fallback to the default layout.
+### 4.6 Connection policy (keep the channel open)
+Modelled on Open Sound Connect, which works reliably on macOS:
+- Keep the control channel open while the headset is baseband-connected. The session re-reads the battery every 60 s (`Timing.live.refreshInterval`), which also keeps the channel from idling.
+- When the channel drops or fails to open while the headset is still connected, the manager reconnects on its own after 1, 2, 4, 8, 15, 30 s. A user action (`ensureControlChannel`: popover, window, hotkey) restarts the series immediately.
+- Wait 350 ms after the channel opens before Init (`Timing.live.settleDelay`): some headsets ignore a frame sent at once, which costs a 1 s retransmit.
+- One open at a time: IOBluetooth hands out one channel object per (device, channel ID). Open timeout 12 s; also poll `isOpen()` in case the completion callback is lost. A channel closed before it opened is a failed open.
+- Write with `writeAsync` (buffers freed in `rfcommChannelWriteComplete` or on teardown), never `writeSync`, which can block the main thread.
+- IOBluetooth may call delegates on its own queue: every callback hops to main (copy RFCOMM data bytes first).
+- The "Connected" HUD fires once per baseband connection, only after the handshake with the battery and sound mode known (or `readyTimeout` after the handshake), never over the open popover.
+- Only one copy of the app may run: a newly launched copy asks older ones to quit, so they don't fight over the channel.
+
+`rfcommChannelClosed` keeps `isDeviceConnected` while `device.isConnected()`. Queued intents (one per kind, newest wins) are sent after the new handshake. A sound-mode change waits for the first ANC reply when the layout isn't known yet, with a 1.5 s fallback to the default layout.
 
 ## 5. Conventions
-- All Bluetooth/CoreAudio/Carbon callbacks and state mutations run on the main thread.
+- All state mutations run on the main thread; IOBluetooth callbacks hop there first.
+- UI targets macOS 13: no `@Observable`, `onChange(of:initial:)`, `ContentUnavailableView` or `symbolEffect`.
 - Command bytes live only in `SonyCommandDefinitions.swift`, with a unit test for each payload.
 - Run `swift test` after any protocol change.
