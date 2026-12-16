@@ -10,8 +10,8 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 ## Features
 
-- **Menu bar:** a small popover with the battery, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE and Speak-to-Chat. The icon hides while no headphones are connected (you can turn that off in Settings).
-- **Main window:** a 3D model of your headphones, the battery of each earbud and the case, and every setting your headset reports:
+- **Menu bar:** a popover like the AirPods controls in Control Center: the battery of each earbud and the case, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE, Speak-to-Chat, button controls and the paired devices. The icon hides while no headphones are connected (you can turn that off in Settings).
+- **Main window:** laid out like System Settings, with your headphones at the top of the sidebar, their batteries, and every setting your headset reports:
   - **Sound:** EQ presets, a band editor with Clear Bass, DSEE, connection priority (sound quality or stable connection)
   - **Voice:** Speak-to-Chat and voice guidance
   - **Controls:** what each earbud's button does, which modes the sound-mode button steps through, wearing detection, automatic power off
@@ -67,8 +67,8 @@ OpenSoundLink/
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
 │                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift
-├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift (3D model),
-│                 Theme.swift, VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
+├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
+│                 VisualEffectBlur.swift, MainWindow/ (sidebar and pages)
 ├── Updates/      UpdateController.swift (check, download, verify, install), UpdatesSettingsSection.swift,
 │                 UpdateVersion.swift (versions, release JSON, checksums; Foundation-only)
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,

@@ -2,9 +2,10 @@
 //  MainWindowView.swift
 //  OpenSoundLink
 //
-//  The full app window: a sidebar with the connected device and sections
-//  (My Device, Sound, Voice, Controls, Devices, Settings, Activity, About).
-//  The popover stays minimal; everything else lives here.
+//  The app window, laid out like System Settings: the connected device at
+//  the top of the sidebar, sections with coloured icons under it, and pages
+//  built from grouped forms. The popover stays small; everything else lives
+//  here.
 //
 
 import SwiftUI
@@ -30,20 +31,44 @@ enum MainSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .device: return "headphones"
-        case .sound: return "slider.vertical.3"
-        case .voice: return "bubble.left.and.bubble.right"
-        case .controls: return "hand.tap"
+        case .sound: return "speaker.wave.2.fill"
+        case .voice: return "bubble.left.and.bubble.right.fill"
+        case .controls: return "hand.tap.fill"
         case .devices: return "laptopcomputer.and.iphone"
-        case .settings: return "gearshape"
+        case .settings: return "gearshape.fill"
         case .activity: return "waveform.path.ecg"
-        case .about: return "info.circle"
+        case .about: return "info"
         }
     }
+
+    /// The colour of the section's sidebar icon.
+    var tint: Color {
+        switch self {
+        case .device: return .gray
+        case .sound: return .pink
+        case .voice: return .orange
+        case .controls: return .indigo
+        case .devices: return .blue
+        case .settings: return .gray
+        case .activity: return .green
+        case .about: return .gray
+        }
+    }
+
+    /// Sections about the app rather than the headset; always shown.
+    static let appSections: [MainSection] = [.settings, .activity, .about]
 }
 
 /// Which section the window shows; the popover and menu can change it.
 final class MainWindowRouter: ObservableObject {
     @Published var selection: MainSection? = .device
+}
+
+/// Sizes shared with MainWindowController.
+enum MainWindowMetrics {
+    /// The window's title bar with its (empty) unified toolbar. Pages draw
+    /// their title in it, the way System Settings does.
+    static let titleBarHeight: CGFloat = 52
 }
 
 struct MainWindowView: View {
@@ -53,16 +78,14 @@ struct MainWindowView: View {
     let updater: UpdateController
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
-                .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(DetailBackground())
         }
-        .tint(Theme.accent)
-        .frame(minWidth: 920, minHeight: 640)
+        .frame(minWidth: 700, minHeight: 480)
         .onChange(of: availableSections) { sections in
             if let current = router.selection, !sections.contains(current) { router.selection = .device }
         }
@@ -72,45 +95,32 @@ struct MainWindowView: View {
 
     private var sidebar: some View {
         List(selection: $router.selection) {
-            Section {
-                ForEach(primarySections) { section in
-                    Label(section.title, systemImage: section.symbol).tag(section)
+            SidebarDeviceRow(state: state)
+                .tag(MainSection.device)
+            if !deviceSections.isEmpty {
+                Section {
+                    ForEach(deviceSections) { section in
+                        SidebarLabel(section: section).tag(section)
+                    }
                 }
             }
             Section {
-                ForEach([MainSection.settings, .activity, .about]) { section in
-                    Label(section.title, systemImage: section.symbol).tag(section)
+                ForEach(MainSection.appSections) { section in
+                    SidebarLabel(section: section).tag(section)
                 }
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            SidebarDeviceCard(state: state)
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "lock.fill").font(.system(size: 10))
-                Text("Local Bluetooth · No account")
-                    .font(.system(size: 11))
-                Spacer()
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-        }
     }
 
-    /// Device sections that have something to show for this headset.
-    private var primarySections: [MainSection] {
-        availableSections.filter { ![.settings, .activity, .about].contains($0) }
+    /// Headset sections that have something to show for this model.
+    private var deviceSections: [MainSection] {
+        availableSections.filter { $0 != .device && !MainSection.appSections.contains($0) }
     }
 
     private var availableSections: [MainSection] {
         var sections: [MainSection] = [.device]
-        guard state.isDeviceConnected else { return sections + [.settings, .activity, .about] }
+        guard state.isDeviceConnected else { return sections + MainSection.appSections }
         let status = state.status
         if state.supportsEqualizer != false || state.supportsDSEE != false || status.connectionPriority != nil {
             sections.append(.sound)
@@ -119,13 +129,13 @@ struct MainWindowView: View {
             sections.append(.voice)
         }
         if state.hasButtonControls || status.autoPause != nil || status.autoPowerOff != nil
-            || status.generalSettings.contains(where: { $0.isBoolean }) {
+            || status.canPowerOff || status.generalSettings.contains(where: { $0.isBoolean && $0.value != nil }) {
             sections.append(.controls)
         }
         if status.pairedDevices != nil || status.pairingMode != nil {
             sections.append(.devices)
         }
-        return sections + [.settings, .activity, .about]
+        return sections + MainSection.appSections
     }
 
     // MARK: Detail
@@ -133,7 +143,7 @@ struct MainWindowView: View {
     @ViewBuilder
     private var detail: some View {
         switch router.selection ?? .device {
-        case .device: MyDevicePage(state: state, manager: manager, router: router)
+        case .device: MyDevicePage(state: state, manager: manager)
         case .sound: SoundPage(state: state, manager: manager)
         case .voice: VoicePage(state: state, manager: manager)
         case .controls: ControlsPage(state: state, manager: manager)
@@ -145,101 +155,110 @@ struct MainWindowView: View {
     }
 }
 
-// MARK: - Sidebar device card
+// MARK: - Sidebar rows
 
-private struct SidebarDeviceCard: View {
+/// The headset at the top of the sidebar, like the Apple Account row in
+/// System Settings. Selecting it shows My Device.
+private struct SidebarDeviceRow: View {
     @ObservedObject var state: SonyHeadphoneState
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Theme.control)
-                Image(systemName: state.deviceForm.symbolName)
-                    .font(.system(size: 18, weight: .medium))
-            }
-            .frame(width: 40, height: 40)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(state.isDeviceConnected ? state.displayName : "No headphones")
+        HStack(spacing: 10) {
+            DeviceGlyph(form: state.deviceForm, size: 34)
+                .opacity(state.isDeviceConnected ? 1 : 0.6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.isDeviceConnected ? state.displayName : "No Headphones")
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle().fill(dotColor).frame(width: 6, height: 6)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+        .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
     }
 
     private var subtitle: String {
-        guard state.isDeviceConnected else { return "Not connected" }
+        guard state.isDeviceConnected else { return "Not Connected" }
         if state.isConnecting { return "Connecting…" }
         if let battery = state.primaryBattery { return "\(state.statusText) · \(battery.level)%" }
         return state.statusText
     }
+}
 
-    private var dotColor: Color {
-        if !state.isDeviceConnected { return .secondary }
-        return state.isHandshakeComplete && state.isRFCOMMChannelOpen ? .green : .orange
+private struct SidebarLabel: View {
+    let section: MainSection
+
+    var body: some View {
+        Label {
+            Text(section.title)
+        } icon: {
+            SettingsIcon(symbol: section.symbol, tint: section.tint)
+        }
     }
 }
 
-// MARK: - Shared page scaffolding
+// MARK: - Page scaffolding
 
-/// Scrollable page with a large title.
-struct PageScaffold<Content: View>: View {
+/// A page of the main window, with its title in the window's title bar.
+struct Pane<Content: View>: View {
     let title: String
-    var subtitle: String?
     let content: Content
 
-    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
-        self.subtitle = subtitle
         self.content = content()
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 26, weight: .bold))
-                    if let subtitle = subtitle {
-                        Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.bottom, 4)
+        VStack(spacing: 0) {
+            Text(title)
+                .font(.system(size: 15, weight: .bold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .frame(height: MainWindowMetrics.titleBarHeight)
+                .accessibilityAddTraits(.isHeader)
+            Divider()
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
+/// A page made of grouped sections, like a System Settings pane.
+struct FormPane<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Pane(title) {
+            Form {
                 content
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 28)
-            .frame(maxWidth: 920, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .formStyle(.grouped)
+            .toggleStyle(.switch)
         }
     }
 }
 
 /// Shown on device pages while no headset is connected.
-struct NotConnectedCard: View {
+struct NotConnectedSection: View {
     var body: some View {
-        Card {
-            HStack(spacing: 14) {
-                Image(systemName: "headphones")
-                    .font(.system(size: 26))
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("No Sony headphones connected").font(.system(size: 14, weight: .semibold))
-                    Text("Connect them in Bluetooth settings; controls appear here automatically.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+        Section {
+            LabeledContent {
                 Button("Bluetooth Settings…") { openBluetoothSettings() }
+            } label: {
+                RowLabel("Connect Your Headphones",
+                         detail: "Connect your Sony headphones in Bluetooth settings. Their controls appear here automatically.")
             }
         }
     }
@@ -248,16 +267,5 @@ struct NotConnectedCard: View {
 func openBluetoothSettings() {
     if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
         NSWorkspace.shared.open(url)
-    }
-}
-
-private struct DetailBackground: View {
-    var body: some View {
-        ZStack {
-            VisualEffectBlur(material: .underWindowBackground, blendingMode: .behindWindow)
-            LinearGradient(colors: [Theme.accent.opacity(0.07), .clear],
-                           startPoint: .top, endPoint: .center)
-        }
-        .ignoresSafeArea()
     }
 }

@@ -25,7 +25,6 @@ targets:
       - sdk: IOBluetooth.framework
       - sdk: CoreAudio.framework
       - sdk: Carbon.framework
-      - sdk: SceneKit.framework
       - sdk: ServiceManagement.framework
     settings:
       base:

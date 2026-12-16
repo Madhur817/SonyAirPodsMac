@@ -2,9 +2,10 @@
 //  MenuBarPopoverView.swift
 //  OpenSoundLink
 //
-//  Deliberately minimal: device + battery, sound mode, ambient level and the
-//  three most-used toggles. Everything else is in the main window
-//  ("Settings" at the bottom opens it).
+//  Control Center–style popover, like the AirPods controls: device header
+//  with battery rings, sound-mode pills, ambient level, EQ preset, DSEE,
+//  Speak-to-Chat, button controls and the multipoint device list.
+//  Settings… opens the main window for everything else.
 //
 
 import SwiftUI
@@ -15,214 +16,454 @@ struct MenuBarPopoverView: View {
     let manager: SonyBluetoothManager
     @ObservedObject var updater: UpdateController
     var onOpenMainWindow: () -> Void = {}
-    /// Opens Settings, where the Updates card offers the new version.
+    /// Opens Settings, where the Updates section offers the new version.
     var onOpenUpdates: () -> Void = {}
     var onQuit: () -> Void = { NSApp.terminate(nil) }
+
+    /// Slider value while dragging; sent to the headset when the drag ends.
+    @State private var draftAmbientLevel: Double = 20
+    @State private var isDraggingAmbient = false
 
     static let width: CGFloat = 320
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             header
 
             if state.isDeviceConnected {
-                if let error = state.lastError, !state.isHandshakeComplete, !state.isConnecting {
-                    problemRow(error)
-                }
                 if state.soundControl != .none {
-                    SoundModeRow(modes: state.soundControl.supportedModes, selection: state.soundMode,
-                                 diameter: 44) { manager.setSoundMode($0) }
-                    if state.soundMode == .ambientSound {
-                        AmbientLevelControl(state: state, manager: manager)
-                            .transition(.opacity)
-                    }
+                    soundModeSection
                 }
-                if hasQuickSettings {
-                    Divider()
-                    quickSettings
+                if state.soundMode == .ambientSound, state.soundControl != .none {
+                    ambientSection
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+                settingsSection
+                if state.hasButtonControls {
+                    controlsSection
+                }
+                if let devices = state.pairedDevices, !devices.isEmpty {
+                    devicesSection(devices)
                 }
             } else {
-                disconnected
+                disconnectedSection
             }
 
-            Divider()
+            if let update = availableUpdate {
+                updateRow(update)
+            }
+
+            Divider().padding(.horizontal, 2)
             footer
         }
-        .padding(16)
+        .padding(14)
         .frame(width: Self.width)
         .background(VisualEffectBlur(material: .popover, blendingMode: .behindWindow))
-        .tint(Theme.accent)
-        .animation(.easeInOut(duration: 0.18), value: state.soundMode)
+        .animation(.easeInOut(duration: 0.2), value: state.soundMode)
+        .onAppear { draftAmbientLevel = Double(state.ambientLevel) }
+        .onChange(of: state.ambientLevel) { newValue in
+            if !isDraggingAmbient { draftAmbientLevel = Double(newValue) }
+        }
     }
 
     // MARK: Header
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Theme.control)
-                Image(systemName: state.deviceForm.symbolName)
-                    .font(.system(size: 20, weight: .medium))
-            }
-            .frame(width: 46, height: 46)
-            .opacity(state.isDeviceConnected ? 1 : 0.5)
+            BatteryRing(reading: state.primaryBattery,
+                        symbolName: state.deviceForm.symbolName,
+                        diameter: 44, lineWidth: 4)
+                .opacity(state.isDeviceConnected ? 1 : 0.4)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(state.isDeviceConnected ? state.displayName : "Sony Headphones")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
-                if state.isDeviceConnected && state.isHandshakeComplete {
-                    batteryLine
-                } else {
-                    HStack(spacing: 5) {
-                        if state.isConnecting { ProgressView().controlSize(.mini) }
-                        Text(state.isDeviceConnected ? state.statusText : "Not connected")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                    Text(state.statusText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if state.isConnecting {
+                        ProgressView().controlSize(.mini)
                     }
                 }
             }
+
             Spacer(minLength: 0)
+
+            batteryDetail
         }
     }
 
     @ViewBuilder
-    private var batteryLine: some View {
-        HStack(spacing: 10) {
-            if state.deviceForm == .earbuds {
-                BatteryLabel(label: "L", reading: state.leftBattery, size: 11)
-                BatteryLabel(label: "R", reading: state.rightBattery, size: 11)
-                if state.caseBattery != nil {
-                    BatteryLabel(label: "Case", reading: state.caseBattery, size: 11)
-                }
-            } else {
-                BatteryLabel(label: nil, reading: state.battery, size: 12)
+    private var batteryDetail: some View {
+        if state.deviceForm == .earbuds, state.isDeviceConnected {
+            HStack(spacing: 10) {
+                EarbudBatteryCell(label: "L", symbolName: "earbuds", reading: state.leftBattery)
+                EarbudBatteryCell(label: "R", symbolName: "earbuds", reading: state.rightBattery)
+                EarbudBatteryCell(label: "Case", symbolName: "earbuds.case", reading: state.caseBattery)
             }
-            if let codec = state.status.codec, codec != .unsettled {
-                CodecBadge(codec: codec)
+            .fixedSize()
+        } else if let battery = state.battery, state.isDeviceConnected {
+            HStack(spacing: 3) {
+                if battery.isCharging {
+                    Image(systemName: "bolt.fill").foregroundStyle(.green)
+                }
+                Text("\(battery.level)%")
+                    .monospacedDigit()
+            }
+            .font(.system(size: 15, weight: .semibold, design: .rounded))
+            .fixedSize()
+        }
+    }
+
+    private var statusColor: Color {
+        if !state.isDeviceConnected { return .secondary }
+        if state.isHandshakeComplete && state.isRFCOMMChannelOpen { return .green }
+        return .orange
+    }
+
+    // MARK: Sound mode
+
+    private var soundModeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Sound Mode")
+            SoundModePills(modes: state.soundControl.supportedModes, selection: state.soundMode) {
+                manager.setSoundMode($0)
             }
         }
     }
 
-    private func problemRow(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(message)
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("Retry") {
-                manager.ensureControlChannel()
-                manager.refreshStatus()
+    private var ambientSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("Ambient Level")
+                Spacer()
+                Text("\(Int(draftAmbientLevel.rounded()))")
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
-            .controlSize(.small)
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Slider(value: $draftAmbientLevel,
+                       in: Double(SonyCommand.ambientLevelRange.lowerBound)...Double(SonyCommand.ambientLevelRange.upperBound),
+                       step: 1,
+                       onEditingChanged: { editing in
+                           isDraggingAmbient = editing
+                           if !editing { manager.setAmbientLevel(Int(draftAmbientLevel.rounded())) }
+                       })
+                .controlSize(.small)
+                .accessibilityLabel("Ambient sound level")
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            settingRow(title: "Focus on Voice", symbol: "person.wave.2",
+                       isOn: Binding(get: { state.focusOnVoice },
+                                     set: { manager.setFocusOnVoice($0) }))
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
+        .background(cardBackground)
     }
 
-    // MARK: Quick settings
+    // MARK: Settings
 
-    private var hasQuickSettings: Bool {
-        state.supportsEqualizer != false || state.supportsDSEE != false || state.supportsSpeakToChat != false
-    }
-
-    private var quickSettings: some View {
-        VStack(spacing: 10) {
+    private var settingsSection: some View {
+        VStack(spacing: 8) {
             if state.supportsEqualizer != false {
                 HStack {
                     Label("Equalizer", systemImage: "slider.vertical.3")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Picker("Equalizer", selection: Binding(get: { presetID },
+                    Picker("Equalizer", selection: Binding(get: { state.equalizerPresetID },
                                                            set: { manager.setEqualizerPreset(id: $0) })) {
-                        ForEach(presets, id: \.id) { Text($0.name).tag($0.id) }
+                        ForEach(state.equalizerPresetChoices) { preset in
+                            Text(preset.name).tag(preset.id)
+                        }
                     }
                     .labelsHidden()
+                    .pickerStyle(.menu)
                     .fixedSize()
+                    .controlSize(.small)
                 }
                 .opacity(state.supportsEqualizer == nil ? 0.6 : 1)
             }
+
             if state.supportsDSEE != false {
-                quickToggle("DSEE", symbol: "sparkles",
-                            isOn: Binding(get: { state.dseeEnabled }, set: { manager.setDSEE($0) }))
+                settingRow(title: "DSEE", symbol: "waveform.badge.plus",
+                           isOn: Binding(get: { state.dseeEnabled }, set: { manager.setDSEE($0) }))
                     .opacity(state.supportsDSEE == nil ? 0.6 : 1)
             }
+
             if state.supportsSpeakToChat != false {
-                quickToggle("Speak-to-Chat", symbol: "bubble.left.and.bubble.right",
-                            isOn: Binding(get: { state.speakToChatEnabled }, set: { manager.setSpeakToChat($0) }))
+                settingRow(title: "Speak-to-Chat", symbol: "bubble.left.and.bubble.right",
+                           isOn: Binding(get: { state.speakToChatEnabled }, set: { manager.setSpeakToChat($0) }))
                     .opacity(state.supportsSpeakToChat == nil ? 0.6 : 1)
             }
+
+            if state.supportsEqualizer == false, state.supportsDSEE == false, state.supportsSpeakToChat == false {
+                Text("No adjustable sound settings on this model.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .padding(10)
+        .background(cardBackground)
     }
 
-    private func quickToggle(_ title: String, symbol: String, isOn: Binding<Bool>) -> some View {
+    private func settingRow(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) {
-            Label(title, systemImage: symbol).font(.system(size: 13))
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12, weight: .medium))
         }
         .toggleStyle(.switch)
-        .controlSize(.small)
+        .controlSize(.mini)
     }
 
-    private var presetID: UInt8 { state.status.equalizerPresetID ?? state.equalizerPreset.rawValue }
+    // MARK: Button controls
 
-    private var presets: [EqualizerPresetInfo] {
-        var list: [EqualizerPresetInfo]
-        if let reported = state.status.equalizer?.presets, !reported.isEmpty {
-            list = reported
-        } else {
-            list = SonyEQPreset.selectable.map { EqualizerPresetInfo(id: $0.rawValue, name: $0.displayName) }
+    private var controlsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Controls")
+            if let buttons = state.buttonFunctions {
+                buttonPicker(title: "Left", symbol: "l.circle", selection: buttons.left) { function in
+                    manager.setButtonFunctions(ButtonAssignment(left: function, right: buttons.right))
+                }
+                buttonPicker(title: "Right", symbol: "r.circle", selection: buttons.right) { function in
+                    manager.setButtonFunctions(ButtonAssignment(left: buttons.left, right: function))
+                }
+            }
+            if let cycle = state.ambientButtonCycle {
+                HStack {
+                    Label("Sound Mode Button", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Picker("Sound Mode Button", selection: Binding(get: { cycle },
+                                                                   set: { manager.setAmbientButtonCycle($0) })) {
+                        ForEach(AmbientButtonCycle.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .controlSize(.small)
+                }
+            }
+            if let touch = state.touchSensorEnabled {
+                settingRow(title: "Touch Controls", symbol: "hand.tap",
+                           isOn: Binding(get: { touch }, set: { manager.setTouchSensor($0) }))
+            }
         }
-        if !list.contains(where: { $0.id == presetID }) {
-            list.append(EqualizerPresetInfo(id: presetID, name: EqualizerPresetInfo.displayName(for: presetID)))
+        .padding(10)
+        .background(cardBackground)
+    }
+
+    private func buttonPicker(title: String, symbol: String, selection: EarbudButtonFunction,
+                              onChange: @escaping (EarbudButtonFunction) -> Void) -> some View {
+        HStack {
+            Label("\(title) Earbud", systemImage: symbol)
+                .font(.system(size: 12, weight: .medium))
+            Spacer()
+            Picker("\(title) Earbud", selection: Binding(get: { selection }, set: onChange)) {
+                ForEach(state.buttonFunctionChoices(including: selection)) { function in
+                    Text(state.buttonFunctionTitle(function)).tag(function)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .controlSize(.small)
         }
-        return list
+    }
+
+    // MARK: Multipoint devices
+
+    private func devicesSection(_ devices: [PairedDevice]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionTitle("Devices")
+                Spacer()
+                if state.isChangingConnection {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            ForEach(devices) { device in
+                deviceRow(device)
+            }
+            if let error = state.connectionError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(cardBackground)
+    }
+
+    private func deviceRow(_ device: PairedDevice) -> some View {
+        let isThisMac = state.isThisMac(device)
+        return HStack(spacing: 8) {
+            Image(systemName: PairedDeviceRow.symbol(for: device, isThisMac: isThisMac))
+                .font(.system(size: 13))
+                .frame(width: 20)
+                .foregroundStyle(device.isConnected ? Color.primary : Color.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isThisMac ? "\(device.name) (This Mac)" : device.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Text(device.isPlaying ? "Playing" : device.isConnected ? "Connected" : "Not Connected")
+                    .font(.system(size: 10))
+                    .foregroundStyle(device.isPlaying ? Color.accentColor : Color.secondary)
+            }
+            Spacer(minLength: 0)
+            if device.isPlaying {
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+            Menu {
+                if device.isConnected && !device.isPlaying {
+                    Button("Play Audio from This Device") { manager.switchPlaybackSource(to: device.address) }
+                }
+                if device.isConnected {
+                    Button(isThisMac ? "Disconnect This Mac" : "Disconnect") {
+                        manager.disconnectPairedDevice(device.address)
+                    }
+                } else {
+                    Button("Connect") { manager.connectPairedDevice(device.address) }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(state.isChangingConnection)
+            .accessibilityLabel("Actions for \(device.name)")
+        }
     }
 
     // MARK: Disconnected
 
-    private var disconnected: some View {
+    private var disconnectedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Connect your Sony headphones in Bluetooth settings. Controls appear here automatically.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Bluetooth Settings…") { openBluetoothSettings() }
+            Button("Open Bluetooth Settings…") { openBluetoothSettings() }
                 .controlSize(.small)
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
     }
 
-    // MARK: Footer
+    // MARK: Update
 
     private var availableUpdate: AvailableUpdate? {
         if case .available(let update) = updater.phase { return update }
         return nil
     }
 
-    private var footer: some View {
-        HStack {
-            Button(action: onOpenMainWindow) {
-                Label("Settings", systemImage: "gearshape")
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(",")
-            Spacer()
-            if let update = availableUpdate {
-                Button(action: onOpenUpdates) {
-                    Label("Update to \(update.version.description)", systemImage: "arrow.down.circle.fill")
+    private func updateRow(_ update: AvailableUpdate) -> some View {
+        Button(action: onOpenUpdates) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Update Available")
+                        .font(.system(size: 12, weight: .medium))
+                    Text("\(AppInfo.name) \(update.version.description)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(Theme.accent)
-                .help("A new version is available")
-                Spacer()
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
-            Button(action: onQuit) {
-                Label("Quit", systemImage: "power")
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut("q")
+            .padding(10)
+            .background(cardBackground)
+            .contentShape(Rectangle())
         }
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .help("Open Settings to install the update")
+        .accessibilityLabel("Update available: \(AppInfo.name) \(update.version.description)")
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if let error = state.lastError, state.isDeviceConnected {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            } else if state.soundControl != .none {
+                HStack(spacing: 4) {
+                    Text("⌥⌘A")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
+                    Text(state.soundControl == .ambientOnly ? "toggles Ambient Sound" : "cycles sound modes")
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Button("Copy Diagnostics") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(manager.diagnosticsReport(), forType: .string)
+                }
+                Button("Reconnect Control Channel") {
+                    manager.ensureControlChannel()
+                    manager.refreshStatus()
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More")
+            Button("Settings…", action: onOpenMainWindow)
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+                .keyboardShortcut(",")
+            Button("Quit", action: onQuit)
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+                .keyboardShortcut("q")
+        }
+    }
+
+    // MARK: Helpers
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+    }
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(0.05))
     }
 }

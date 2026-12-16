@@ -4,9 +4,9 @@
 Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLink: a free (GPL-3.0), lightweight, native macOS menu-bar companion for wireless headphones that replicates the seamless UX of Apple's AirPods on macOS. It supports Sony headphones and earbuds today (WH-1000XM3/XM4/XM5/XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N). The name is deliberately neither Sony- nor Mac-specific: other brands and platforms may follow.
 
 ## 1. Product & UX Requirements
-- **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + a deliberately minimal `NSPopover` (device, battery, sound mode, ambient level, EQ, DSEE, Speak-to-Chat, Settings, Quit). The icon hides while no headphones are connected (setting, on by default).
-- **Main window** (`MainWindowController`, opened from the popover's Settings, ⌘, or by reopening the app): sidebar with My Device (3D SceneKit render of the device built from primitives, no Sony artwork), Sound, Voice, Controls, Connections, Settings, Activity, About. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
-- **Control Center look:** `NSVisualEffectView` (`.popover` / `.hudWindow`), rounded pill controls, SF Symbols (`headphones` / `earbuds`).
+- **Menu bar app** (`LSUIElement = true`): `NSStatusBar` + an `NSPopover` in the style of the AirPods controls in Control Center: device header with battery rings (L/R/Case), sound-mode pills, ambient level, EQ, DSEE, Speak-to-Chat, button controls, paired devices, then Settings… and Quit. The icon hides while no headphones are connected (setting, on by default).
+- **Main window** (`MainWindowController`, opened from the popover's Settings…, ⌘, or by reopening the app), laid out like System Settings: the device at the top of the sidebar (like the Apple Account row; selecting it shows My Device), then Sound, Voice, Controls, Connections, Settings, Activity, About with coloured icon tiles. Pages are grouped `Form`s with standard controls; the page title sits in the title bar. My Device shows a small, static device glyph (SF Symbol, no Sony artwork) with the batteries. The app becomes `.regular` (Dock, ⌘-Tab) only while the window is open. Show a control only when the headset reported that setting.
+- **Native look:** system accent colour and standard controls, no custom colour theme or 3D model. `NSVisualEffectView` (`.popover` / `.hudWindow`), SF Symbols (`headphones` / `earbuds`).
 - **Floating connection HUD:** a borderless, non-activating `NSPanel` at the top-right of the active screen, showing the device name and glyph, a battery ring with %, and the sound mode. It dismisses itself after 3.0 s.
 - **Global shortcut ⌥⌘A** cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD.
 - **Local first:** no accounts, no analytics; the headset is reached over Bluetooth Classic RFCOMM only. The one network use is the updater: an anonymous GET of the latest GitHub release about once a day (can be turned off), plus downloading an update. Never add other network calls.
@@ -26,7 +26,7 @@ OpenSoundLink/
 ├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
 │                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
-├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift, Theme.swift,
+├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
 │                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, SettingsPages)
 ├── Updates/      UpdateController.swift (@MainActor: check, download, verify, install, relaunch),
 │                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift

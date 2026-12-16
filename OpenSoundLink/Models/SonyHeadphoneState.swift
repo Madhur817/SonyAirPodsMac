@@ -119,6 +119,36 @@ final class SonyHeadphoneState: ObservableObject {
         return "Connected · Idle"
     }
 
+    /// The EQ preset in use, by the headset's code.
+    var equalizerPresetID: UInt8 { status.equalizerPresetID ?? equalizerPreset.rawValue }
+
+    /// Presets to offer: the ones the headset listed (else Sony's usual set),
+    /// always including the current one.
+    var equalizerPresetChoices: [EqualizerPresetInfo] {
+        var list = status.equalizer?.presets ?? []
+        if list.isEmpty {
+            list = SonyEQPreset.selectable.map { EqualizerPresetInfo(id: $0.rawValue, name: $0.displayName) }
+        }
+        let current = equalizerPresetID
+        if !list.contains(where: { $0.id == current }) {
+            list.append(EqualizerPresetInfo(id: current, name: EqualizerPresetInfo.displayName(for: current)))
+        }
+        return list
+    }
+
+    /// What an earbud button can be set to. Models without sound-mode control
+    /// can't assign it to a button, unless the headset already has it there.
+    func buttonFunctionChoices(including current: EarbudButtonFunction) -> [EarbudButtonFunction] {
+        EarbudButtonFunction.allCases.filter {
+            $0 != .ambientSoundControl || soundControl != .none || current == $0
+        }
+    }
+
+    func buttonFunctionTitle(_ function: EarbudButtonFunction) -> String {
+        if function == .ambientSoundControl, soundControl == .ambientOnly { return "Ambient Sound" }
+        return function.title
+    }
+
     // MARK: Mutations
 
     /// Mirrors the protocol session's status. Assigns only changed values so
