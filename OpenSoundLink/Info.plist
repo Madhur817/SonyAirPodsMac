@@ -33,6 +33,6 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>UpdateGitHubRepository</key>
-	<string>Madhur817/OpenSoundLink</string>
+	<string>MadhurKalia/OpenSoundLink</string>
 </dict>
 </plist>

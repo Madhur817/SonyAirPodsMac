@@ -117,17 +117,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return !others.isEmpty
     }
 
-    /// Builds from before the rename kept their settings under another bundle
-    /// identifier. Copy them over once, without replacing anything already set.
+    /// Earlier builds kept their settings under other bundle identifiers. Copy
+    /// them over once, without replacing anything already set; where two earlier
+    /// builds disagree, the newer one (first in the list) wins.
     private func migrateLegacySettings() {
         let defaults = UserDefaults.standard
         guard let bundleID = Bundle.main.bundleIdentifier,
               !defaults.bool(forKey: AppSettings.migratedLegacySettings) else { return }
-        let current = defaults.persistentDomain(forName: bundleID) ?? [:]
+        var alreadySet = Set((defaults.persistentDomain(forName: bundleID) ?? [:]).keys)
         for legacyID in AppInfo.legacyBundleIdentifiers {
             guard let old = defaults.persistentDomain(forName: legacyID) else { continue }
-            for (key, value) in old where current[key] == nil {
+            for (key, value) in old where !alreadySet.contains(key) {
                 defaults.set(value, forKey: key)
+                alreadySet.insert(key)
             }
         }
         defaults.set(true, forKey: AppSettings.migratedLegacySettings)

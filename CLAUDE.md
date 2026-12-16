@@ -97,7 +97,7 @@ Modelled on Open Sound Connect, which works reliably on macOS:
 `rfcommChannelClosed` keeps `isDeviceConnected` while `device.isConnected()`. Queued intents (one per kind, newest wins) are sent after the new handshake. A sound-mode change waits for the first ANC reply when the layout isn't known yet, with a 1.5 s fallback to the default layout.
 
 ## 5. Conventions
-- The product name is set once, in `project.yml` (`PRODUCT_NAME`; also the target, scheme and bundle ID `io.github.madhur817.OpenSoundLink`). Swift code reads it via `AppInfo.name`, CI via `APP_NAME`; never hard-code it in UI strings. Types that implement Sony's protocol keep their `Sony` prefix. Earlier builds used `com.example.SonyAirPodsMac` (`AppInfo.legacyBundleIdentifiers`): their running copies are asked to quit and their settings are copied once.
+- The product name is set once, in `project.yml` (`PRODUCT_NAME`; also the target, scheme and bundle ID `io.github.madhurkalia.OpenSoundLink`). Swift code reads it via `AppInfo.name`, CI via `APP_NAME`; never hard-code it in UI strings. Types that implement Sony's protocol keep their `Sony` prefix. Earlier builds used `io.github.madhur817.OpenSoundLink` and `com.example.SonyAirPodsMac` (`AppInfo.legacyBundleIdentifiers`, newest first): their running copies are asked to quit and their settings are copied once, the newest winning.
 - All state mutations run on the main thread; IOBluetooth callbacks hop there first.
 - UI targets macOS 13: no `@Observable`, `onChange(of:initial:)`, `ContentUnavailableView` or `symbolEffect`.
 - Command bytes live only in `SonyCommandDefinitions.swift`, with a unit test for each payload.

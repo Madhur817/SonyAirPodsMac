@@ -2,7 +2,7 @@
 #   brew install xcodegen && xcodegen generate
 name: OpenSoundLink
 options:
-  bundleIdPrefix: io.github.madhur817
+  bundleIdPrefix: io.github.madhurkalia
   deploymentTarget:
     macOS: "13.0"
   createIntermediateGroups: true
@@ -29,7 +29,7 @@ targets:
       - sdk: ServiceManagement.framework
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhur817.OpenSoundLink
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhurkalia.OpenSoundLink
         PRODUCT_NAME: OpenSoundLink
         INFOPLIST_FILE: OpenSoundLink/Info.plist
         CODE_SIGN_ENTITLEMENTS: OpenSoundLink/OpenSoundLink.entitlements
@@ -48,7 +48,7 @@ targets:
       - target: OpenSoundLink
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhur817.OpenSoundLinkTests
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.madhurkalia.OpenSoundLinkTests
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: $(TEST_HOST)
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/OpenSoundLink.app/Contents/MacOS/OpenSoundLink
