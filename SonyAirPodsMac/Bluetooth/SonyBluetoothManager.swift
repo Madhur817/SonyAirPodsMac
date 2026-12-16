@@ -454,7 +454,7 @@ final class SonyBluetoothManager: NSObject {
     private func isExpected(_ rfcommChannel: IOBluetoothRFCOMMChannel) -> Bool {
         if channel == nil { return true }
         guard candidates.indices.contains(candidateIndex) else { return false }
-        return rfcommChannel.getChannelID() == candidates[candidateIndex].channelID
+        return rfcommChannel.getID() == candidates[candidateIndex].channelID
             && rfcommChannel.getDevice() == device
     }
 
