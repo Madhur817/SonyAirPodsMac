@@ -69,6 +69,21 @@ final class FakeSonyHeadset: SonyTransport {
         var hasTouchSensor = false
         /// nil = no multipoint.
         var pairedListKind: PairedDeviceListKind?
+
+        /// Answer `06 00` with a function list derived from this model.
+        var answersFunctionList = true
+        var extraFunctions: [UInt8] = []
+        /// 5 bands + Clear Bass (EQ type 00 on v2, 01 on v1).
+        var hasEqualizerBands = false
+        var hasConnectionPriority = false
+        var hasAutoPowerOff = false
+        var hasAutoPause = false
+        var hasVoiceGuidance = false
+        var hasPowerOff = false
+        /// Headset-described switches (slot → key).
+        var generalSettings: [UInt8: String] = [:]
+        var modelName = "Fake Headset"
+        var firmware = "1.2.3"
     }
 
     var model: Model
@@ -88,6 +103,66 @@ final class FakeSonyHeadset: SonyTransport {
     var pairedDevices: [PairedDevice] = []
     /// Make the next peripheral request fail with this result byte.
     var nextPeripheralResult: UInt8?
+    var eqPreset: UInt8 = 0x00
+    var eqSteps: [UInt8] = [10, 10, 10, 10, 10, 10]
+    var connectionPriority: UInt8 = 0x00
+    var stcSensitivity: UInt8 = 0x00
+    var stcTimeout: UInt8 = 0x01
+    var autoPowerOff: UInt8 = 0x01
+    var autoPause = true
+    var voiceGuidance = true
+    var voiceGuidanceVolume: Int8 = 0
+    var generalSettingValues: [UInt8: Bool] = [:]
+    var pairingMode = false
+    private(set) var poweredOff = false
+
+    /// The function list this model reports in its `07` reply.
+    var functionList: [UInt8] {
+        let v1 = model.version == .v1
+        var f: [UInt8] = []
+        if v1 {
+            f += model.isEarbuds ? [0x15, 0x18] : [0x11]
+            f.append(0x62)
+            if model.answersFeatureQueries { f += [0xE2, 0xF5, 0x51] }
+            if model.hasButtonFunctions { f.append(0xF6) }
+            if model.hasTouchSensor { f.append(0xD2) }
+            if model.pairedListKind != nil { f.append(0x38) }
+            if model.hasVoiceGuidance { f.append(0x39) }
+            if model.hasAutoPowerOff { f.append(0xF4) }
+            if model.hasAutoPause { f.append(0xF3) }
+            if model.hasPowerOff { f.append(0x21) }
+        } else {
+            if model.isEarbuds {
+                f.append(model.dualBatteryCode == 0x01 ? 0x21 : 0x29)
+                f.append(0x2A)
+            } else {
+                f.append(0x20)
+            }
+            switch model.ancLayout {
+            case .v2AmbientOnly: f.append(0x67)
+            default: f.append(0x6B)
+            }
+            if model.answersFeatureQueries { f += [0xE2, 0xFC, 0x50] }
+            if model.hasButtonFunctions { f.append(0xF3) }
+            if model.hasAutoPowerOff { f.append(0x24) }
+            if model.hasAutoPause { f.append(0xF1) }
+            if model.hasPowerOff { f.append(0x23) }
+        }
+        if model.hasConnectionPriority { f.append(0xE1) }
+        f += model.generalSettings.keys.sorted()
+        return f + model.extraFunctions
+    }
+
+    var functionListTable2: [UInt8] {
+        var f: [UInt8] = []
+        switch model.pairedListKind {
+        case .classic?: f += [0x30, 0x31]
+        case .withClassOfDevice?: f += [0x32, 0x31]
+        default: break
+        }
+        if model.hasVoiceGuidance { f += [0x40, 0x42] }
+        return f
+    }
 
     // Observations
     private(set) var isOpen = false
@@ -173,8 +248,33 @@ final class FakeSonyHeadset: SonyTransport {
     // MARK: Command table 2 (multipoint)
 
     private func table2Replies(to p: [UInt8]) -> [[UInt8]] {
-        guard let kind = model.pairedListKind, p.count >= 2 else { return [] }
+        guard p.count >= 2 else { return [] }
+        let v1 = model.version == .v1
         switch p[0] {
+        case 0x06 where !v1:
+            guard model.answersFunctionList else { return [] }
+            let list = functionListTable2
+            return [[0x07, 0x00, UInt8(list.count)] + list.flatMap { [$0, 0x00] }]
+        case 0x46 where model.hasVoiceGuidance:
+            if p[1] == 0x20 { return [[0x47, 0x20, UInt8(bitPattern: voiceGuidanceVolume)]] }
+            return v1 ? [[0x47, 0x01, 0x01, voiceGuidance ? 1 : 0]] : [[0x47, 0x01, voiceGuidance ? 0 : 1]]
+        case 0x48 where model.hasVoiceGuidance:
+            if p[1] == 0x20, p.count >= 3 {
+                voiceGuidanceVolume = Int8(bitPattern: p[2])
+                return [[0x49, 0x20, p[2]]]
+            }
+            voiceGuidance = v1 ? p.last == 0x01 : p.last == 0x00
+            return v1 ? [[0x49, 0x01, 0x01, voiceGuidance ? 1 : 0]] : [[0x49, 0x01, voiceGuidance ? 0 : 1]]
+        default:
+            break
+        }
+        guard let kind = model.pairedListKind else { return [] }
+        switch p[0] {
+        case 0x32 where p[1] == kind.rawValue:
+            return [[0x33, kind.rawValue, pairingMode ? 1 : 0]]
+        case 0x34 where p[1] == kind.rawValue && p.count >= 3:
+            pairingMode = p[2] == 0x01
+            return [[0x35, kind.rawValue, pairingMode ? 1 : 0]]
         case MDRPayload.peripheralGetParam:
             return p[1] == kind.rawValue ? [deviceList(MDRPayload.peripheralReplyParam)] : []
 
@@ -241,6 +341,92 @@ final class FakeSonyHeadset: SonyTransport {
             guard model.answersInit else { return [] }
             return v1 ? [[0x01, 0x00, 0x40, 0x10]] : [[0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00]]
 
+        case 0x06:
+            guard model.answersFunctionList else { return [] }
+            let list = functionList
+            return [[0x07, 0x00, UInt8(list.count)] + (v1 ? list : list.flatMap { [$0, 0x00] })]
+        case 0x04:
+            guard model.answersFunctionList else { return [] }
+            let text = Array((p[1] == 0x01 ? model.modelName : model.firmware).utf8)
+            return [[0x05, p[1], UInt8(text.count)] + text]
+        case 0x50:
+            guard model.hasEqualizerBands, p[1] == (v1 ? 0x01 : 0x00) else { return [] }
+            var reply: [UInt8] = [0x51, p[1], 0x06, 21, 0x02]
+            for (id, name) in [(UInt8(0x00), "Off"), (UInt8(0x10), "")] {
+                reply += [id, UInt8(name.utf8.count)] + Array(name.utf8)
+            }
+            return [reply]
+        case MDRPayload.equalizerSet where model.hasEqualizerBands:
+            guard p.count >= 4 else { return [] }
+            if p[3] == 0 { eqPreset = p[2] } else {
+                guard p.count == 4 + Int(p[3]) else { return [] }
+                eqSteps = Array(p[4...])
+                if !v1 { eqPreset = p[2] }
+            }
+            return [[MDRPayload.equalizerNotify, p[1], eqPreset, UInt8(eqSteps.count)] + eqSteps]
+        case MDRPayload.equalizerGet where model.hasEqualizerBands:
+            return [[MDRPayload.equalizerReply, p[1], eqPreset, UInt8(eqSteps.count)] + eqSteps]
+
+        case MDRPayload.upscalingGet where p[1] == (v1 ? 0x01 : 0x00),
+             MDRPayload.upscalingSet where p[1] == (v1 ? 0x01 : 0x00):
+            guard model.hasConnectionPriority else { return [] }
+            let isSet = p[0] == MDRPayload.upscalingSet
+            if isSet { connectionPriority = p.last ?? 0 }
+            let code = isSet ? MDRPayload.upscalingNotify : MDRPayload.upscalingReply
+            return [v1 ? [code, 0x01, 0x00, connectionPriority] : [code, 0x00, connectionPriority]]
+
+        case MDRPayload.systemGet where p[1] == (v1 ? 0x04 : 0xFF),
+             0x26 where !v1:
+            guard model.hasAutoPowerOff else { return [] }
+            return [v1 ? [MDRPayload.systemReply, 0x04, 0x01, autoPowerOff] : [0x27, p[1], autoPowerOff]]
+        case 0xF0 where v1 && p[1] == 0x04:
+            guard model.hasAutoPowerOff else { return [] }
+            return [[0xF1, 0x04, 0x03, 0x00, 0x01, 0x11]]
+        case MDRPayload.systemSet where p[1] == (v1 ? 0x04 : 0xFF),
+             0x28 where !v1:
+            guard model.hasAutoPowerOff else { return [] }
+            autoPowerOff = v1 ? p[3] : p[2]
+            return [v1 ? [MDRPayload.systemNotify, 0x04, 0x01, autoPowerOff] : [0x29, p[1], autoPowerOff]]
+
+        case MDRPayload.systemGet where p[1] == (v1 ? 0x03 : 0x01):
+            guard model.hasAutoPause else { return [] }
+            return [v1 ? [MDRPayload.systemReply, 0x03, 0x00, autoPause ? 1 : 0]
+                       : [MDRPayload.systemReply, 0x01, autoPause ? 0 : 1]]
+        case MDRPayload.systemSet where p[1] == (v1 ? 0x03 : 0x01):
+            guard model.hasAutoPause else { return [] }
+            autoPause = v1 ? p.last == 0x01 : p.last == 0x00
+            return [v1 ? [MDRPayload.systemNotify, 0x03, 0x00, autoPause ? 1 : 0]
+                       : [MDRPayload.systemNotify, 0x01, autoPause ? 0 : 1]]
+
+        case MDRPayload.ambientButtonGet where p[1] == (v1 ? 0x05 : 0x0C):
+            guard model.answersFeatureQueries else { return [] }
+            return [stcOptions(MDRPayload.ambientButtonReply)]
+        case MDRPayload.ambientButtonSet where p[1] == (v1 ? 0x05 : 0x0C):
+            guard model.answersFeatureQueries else { return [] }
+            stcSensitivity = v1 ? p[3] : p[2]
+            stcTimeout = v1 ? p[5] : p[3]
+            return [stcOptions(MDRPayload.ambientButtonNotify)]
+
+        case 0xD0:
+            guard let key = model.generalSettings[p[1]] else { return [] }
+            let k: [UInt8] = Array(key.utf8)
+            var reply: [UInt8] = v1 ? [0xD1, p[1], 0x00] : [0xD1, p[1], 0x00, 0x00]
+            reply.append(UInt8(k.count))
+            reply += k
+            reply += v1 ? [0x00, 0x01] : [0x00]
+            return [reply]
+        case MDRPayload.generalSettingGet where model.generalSettings[p[1]] != nil:
+            return [generalSettingState(MDRPayload.generalSettingReply, slot: p[1])]
+        case MDRPayload.generalSettingSet where model.generalSettings[p[1]] != nil:
+            guard p.count == 4 else { return [] }
+            generalSettingValues[p[1]] = v1 ? p[3] == 0x01 : p[3] == 0x00
+            return [generalSettingState(MDRPayload.generalSettingNotify, slot: p[1])]
+
+        case 0x22 where v1 && p.count == 3, 0x24 where !v1 && p.count == 3:
+            guard model.hasPowerOff else { return [] }
+            poweredOff = true
+            return []
+
         case MDRPayload.batteryRequestV1 where v1, MDRPayload.batteryRequestV2 where !v1:
             let reply = v1 ? MDRPayload.batteryReplyV1 : MDRPayload.batteryReplyV2
             let type = p[1]
@@ -281,7 +467,7 @@ final class FakeSonyHeadset: SonyTransport {
             return [ancState(MDRPayload.ancNotify)]
 
         case MDRPayload.upscalingGet:
-            guard model.answersFeatureQueries else { return [] }
+            guard model.answersFeatureQueries, p[1] == (v1 ? 0x02 : 0x01) else { return [] }
             return [v1 ? [MDRPayload.upscalingReply, 0x02, 0x00, 0x00] : [MDRPayload.upscalingReply, 0x01, 0x00]]
         case MDRPayload.systemGet where p[1] == (v1 ? 0x06 : 0x03):
             guard model.hasButtonFunctions else { return [] }
@@ -293,7 +479,7 @@ final class FakeSonyHeadset: SonyTransport {
             buttons = ButtonAssignment(left: l, right: r)
             return [buttonState(MDRPayload.systemNotify)]
         case MDRPayload.systemGet:
-            guard model.answersFeatureQueries else { return [] }
+            guard model.answersFeatureQueries, p[1] == (v1 ? 0x05 : 0x0C) else { return [] }
             return [v1 ? [MDRPayload.systemReply, 0x05, 0x01, 0x00] : [MDRPayload.systemReply, 0x0C, 0x01, 0x01]]
         case MDRPayload.ambientButtonGet where !v1:
             guard model.hasAmbientButtonCycle, p[1] == 0x03 else { return [] }
@@ -316,6 +502,16 @@ final class FakeSonyHeadset: SonyTransport {
         default:
             return []
         }
+    }
+
+    private func stcOptions(_ code: UInt8) -> [UInt8] {
+        model.version == .v1 ? [code, 0x05, 0x00, stcSensitivity, 0x00, stcTimeout]
+                             : [code, 0x0C, stcSensitivity, stcTimeout]
+    }
+
+    private func generalSettingState(_ code: UInt8, slot: UInt8) -> [UInt8] {
+        let on = generalSettingValues[slot] ?? false
+        return model.version == .v1 ? [code, slot, 0x01, on ? 1 : 0] : [code, slot, 0x00, on ? 0 : 1]
     }
 
     private func buttonState(_ code: UInt8) -> [UInt8] {

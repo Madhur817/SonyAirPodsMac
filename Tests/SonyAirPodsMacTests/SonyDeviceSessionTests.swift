@@ -220,9 +220,24 @@ final class SonyDeviceSessionTests: XCTestCase {
                       "sent a noise-cancelling command: \(headset.ancSets)")
     }
 
-    func testUnansweredFeaturesAreMarkedUnsupported() {
+    func testFeaturesMissingFromFunctionListAreHiddenAtOnce() {
         connect(name: "WF-C510", model: Self.wfC510)
         attachAndSettle()
+        XCTAssertEqual(session.status.supportsDSEE, false)
+        XCTAssertEqual(session.status.supportsSpeakToChat, false)
+        XCTAssertEqual(session.status.supportsEqualizer, false)
+        XCTAssertFalse(headset.commands.contains { $0.first == MDRPayload.upscalingGet },
+                       "asked for a feature the headset doesn't list")
+    }
+
+    func testUnansweredFeaturesAreMarkedUnsupportedWithoutFunctionList() {
+        var model = Self.wfC510
+        model.answersFunctionList = false
+        connect(name: "WF-C510", model: model)
+        attachAndSettle()
+        scheduler.fireAll() // discovery timeout: probe instead
+        headset.run()
+        XCTAssertEqual(session.status.leftBattery?.level, 80)
         XCTAssertNil(session.status.supportsDSEE)
 
         scheduler.fireAll() // feature probe timeout
