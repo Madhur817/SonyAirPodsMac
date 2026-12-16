@@ -185,6 +185,15 @@ final class OPPODeviceSessionTests: XCTestCase {
         XCTAssertEqual(session.snapshot.noiseControl?.current, .off)
     }
 
+    func testUnknownReportKeepsTheShownMode() {
+        makeSession()
+        connect()
+        buds.pushNoise(mask: 0x1000)
+        buds.run()
+        XCTAssertEqual(session.snapshot.noiseControl?.current, .off)
+        XCTAssertTrue(logLines.contains("noise report 0x1000 not in OnePlus Buds 4's table"))
+    }
+
     func testEQChangeReportedByTheBuds() {
         makeSession()
         connect()

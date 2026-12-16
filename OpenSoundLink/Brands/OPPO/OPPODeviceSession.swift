@@ -576,7 +576,7 @@ final class OPPODeviceSession: HeadsetDriver {
         }
         guard let model = model else { return }
         guard let option = model.noiseOption(forReport: mask) else {
-            trace(String(format: "noise report 0x%X not in %@'s table", mask, model.name))
+            trace("noise report 0x\(String(mask, radix: 16, uppercase: true)) not in \(model.name)'s table")
             return
         }
         noiseReported = true
