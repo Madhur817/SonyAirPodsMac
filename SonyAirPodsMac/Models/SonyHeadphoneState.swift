@@ -9,33 +9,6 @@
 import Foundation
 import Combine
 
-struct BatteryReading: Equatable {
-    var level: Int
-    var isCharging: Bool
-}
-
-enum DeviceForm: Equatable {
-    case overEar
-    case earbuds
-
-    var symbolName: String {
-        switch self {
-        case .overEar: return "headphones"
-        case .earbuds: return "earbuds"
-        }
-    }
-
-    /// Sony's naming: WF-xxxx and LinkBuds are true-wireless earbuds.
-    static func guess(fromName name: String) -> DeviceForm {
-        let upper = name.uppercased()
-        if upper.contains("WF-") || upper.contains("LINKBUDS") {
-            // "LinkBuds Max" is an over-ear headset despite the name.
-            return upper.contains("MAX") ? .overEar : .earbuds
-        }
-        return .overEar
-    }
-}
-
 final class SonyHeadphoneState: ObservableObject {
 
     // MARK: Connection
@@ -66,6 +39,8 @@ final class SonyHeadphoneState: ObservableObject {
     // MARK: Sound settings
 
     @Published var soundMode: SoundMode = .noiseCancelling
+    /// Which sound modes this model has (WF-C510: no noise cancelling).
+    @Published var soundControl: SoundControlSupport = .noiseCancellingAndAmbient
     @Published var ambientLevel: Int = 20
     @Published var focusOnVoice = false
     @Published var dseeEnabled = false
@@ -109,6 +84,34 @@ final class SonyHeadphoneState: ObservableObject {
     }
 
     // MARK: Mutations
+
+    /// Mirrors the protocol session's status. Assigns only changed values so
+    /// SwiftUI doesn't re-render for no-op updates.
+    func apply(_ status: SonyDeviceStatus) {
+        func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<SonyHeadphoneState, T>, _ value: T) {
+            if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+        }
+        set(\.deviceForm, status.form)
+        set(\.protocolVersion, status.protocolVersion)
+        set(\.isRFCOMMChannelOpen, status.isChannelOpen)
+        set(\.isHandshakeComplete, status.isHandshakeComplete)
+        set(\.isConnecting, status.isConnecting)
+        set(\.battery, status.battery)
+        set(\.leftBattery, status.leftBattery)
+        set(\.rightBattery, status.rightBattery)
+        set(\.caseBattery, status.caseBattery)
+        set(\.soundControl, status.soundControl)
+        set(\.soundMode, status.soundMode)
+        set(\.ambientLevel, status.ambientLevel)
+        set(\.focusOnVoice, status.focusOnVoice)
+        set(\.dseeEnabled, status.dseeEnabled)
+        set(\.speakToChatEnabled, status.speakToChatEnabled)
+        set(\.equalizerPreset, status.equalizerPreset)
+        set(\.supportsDSEE, status.supportsDSEE)
+        set(\.supportsSpeakToChat, status.supportsSpeakToChat)
+        set(\.supportsEqualizer, status.supportsEqualizer)
+        set(\.lastError, status.lastError)
+    }
 
     func resetForNewDevice(name: String, address: String) {
         deviceName = name

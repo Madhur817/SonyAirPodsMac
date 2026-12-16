@@ -25,8 +25,10 @@ struct MenuBarPopoverView: View {
             header
 
             if state.isDeviceConnected {
-                soundModeSection
-                if state.soundMode == .ambientSound {
+                if state.soundControl != .none {
+                    soundModeSection
+                }
+                if state.soundMode == .ambientSound, state.soundControl != .none {
                     ambientSection
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -82,12 +84,11 @@ struct MenuBarPopoverView: View {
 
     @ViewBuilder
     private var batteryDetail: some View {
-        if state.deviceForm == .earbuds, state.isDeviceConnected,
-           state.leftBattery != nil || state.rightBattery != nil || state.caseBattery != nil {
-            VStack(alignment: .trailing, spacing: 2) {
-                batteryLine("L", state.leftBattery)
-                batteryLine("R", state.rightBattery)
-                batteryLine("Case", state.caseBattery)
+        if state.deviceForm == .earbuds, state.isDeviceConnected {
+            HStack(spacing: 10) {
+                EarbudBatteryCell(label: "L", symbolName: "earbuds", reading: state.leftBattery)
+                EarbudBatteryCell(label: "R", symbolName: "earbuds", reading: state.rightBattery)
+                EarbudBatteryCell(label: "Case", symbolName: "earbuds.case", reading: state.caseBattery)
             }
         } else if let battery = state.battery, state.isDeviceConnected {
             HStack(spacing: 3) {
@@ -98,20 +99,6 @@ struct MenuBarPopoverView: View {
                     .monospacedDigit()
             }
             .font(.system(size: 15, weight: .semibold, design: .rounded))
-        }
-    }
-
-    @ViewBuilder
-    private func batteryLine(_ label: String, _ reading: BatteryReading?) -> some View {
-        if let reading = reading {
-            HStack(spacing: 4) {
-                Text(label).foregroundStyle(.secondary)
-                if reading.isCharging {
-                    Image(systemName: "bolt.fill").foregroundStyle(.green)
-                }
-                Text("\(reading.level)%").monospacedDigit()
-            }
-            .font(.system(size: 11, weight: .medium))
         }
     }
 
@@ -127,7 +114,7 @@ struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Sound Mode")
             HStack(spacing: 8) {
-                ForEach(SoundMode.allCases) { mode in
+                ForEach(state.soundControl.supportedModes) { mode in
                     ModePill(mode: mode, isSelected: state.soundMode == mode) {
                         manager.setSoundMode(mode)
                     }
@@ -175,6 +162,7 @@ struct MenuBarPopoverView: View {
 
     private var settingsSection: some View {
         VStack(spacing: 8) {
+            if state.supportsEqualizer != false {
             HStack {
                 Label("Equalizer", systemImage: "slider.vertical.3")
                     .font(.system(size: 12, weight: .medium))
@@ -193,15 +181,27 @@ struct MenuBarPopoverView: View {
                 .fixedSize()
                 .controlSize(.small)
             }
-            .opacity(state.supportsEqualizer == false ? 0.5 : 1)
+            .opacity(state.supportsEqualizer == nil ? 0.6 : 1)
+            }
 
-            settingRow(title: "DSEE Extreme", symbol: "waveform.badge.plus",
-                       isOn: Binding(get: { state.dseeEnabled }, set: { manager.setDSEE($0) }))
-                .opacity(state.supportsDSEE == false ? 0.5 : 1)
+            if state.supportsDSEE != false {
+                settingRow(title: "DSEE Extreme", symbol: "waveform.badge.plus",
+                           isOn: Binding(get: { state.dseeEnabled }, set: { manager.setDSEE($0) }))
+                    .opacity(state.supportsDSEE == nil ? 0.6 : 1)
+            }
 
-            settingRow(title: "Speak-to-Chat", symbol: "bubble.left.and.bubble.right",
-                       isOn: Binding(get: { state.speakToChatEnabled }, set: { manager.setSpeakToChat($0) }))
-                .opacity(state.supportsSpeakToChat == false ? 0.5 : 1)
+            if state.supportsSpeakToChat != false {
+                settingRow(title: "Speak-to-Chat", symbol: "bubble.left.and.bubble.right",
+                           isOn: Binding(get: { state.speakToChatEnabled }, set: { manager.setSpeakToChat($0) }))
+                    .opacity(state.supportsSpeakToChat == nil ? 0.6 : 1)
+            }
+
+            if state.supportsEqualizer == false, state.supportsDSEE == false, state.supportsSpeakToChat == false {
+                Text("No adjustable sound settings on this model.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(10)
         .background(cardBackground)
@@ -252,7 +252,7 @@ struct MenuBarPopoverView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
-                    Text("cycles sound modes")
+                    Text(state.soundControl == .ambientOnly ? "toggles Ambient Sound" : "cycles sound modes")
                         .font(.system(size: 10))
                 }
                 .foregroundStyle(.secondary)

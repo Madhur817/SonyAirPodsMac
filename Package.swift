@@ -19,7 +19,7 @@ let package = Package(
             path: "SonyAirPodsMac/Bluetooth",
             // The manager needs IOBluetooth (macOS only); it's built by the app target.
             exclude: ["SonyBluetoothManager.swift"],
-            sources: ["SonyCommandDefinitions.swift", "SonyProtocolEngine.swift"]
+            sources: ["SonyCommandDefinitions.swift", "SonyProtocolEngine.swift", "SonyDeviceSession.swift"]
         ),
         .testTarget(
             name: "SonyMDRCoreTests",

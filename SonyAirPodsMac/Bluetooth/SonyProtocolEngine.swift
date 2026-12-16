@@ -235,6 +235,8 @@ final class SonyProtocolEngine {
     var onFramingError: ((MDRFramingError) -> Void)?
     /// A command was never ACKed after all retransmissions.
     var onCommandDropped: (([UInt8]) -> Void)?
+    /// The device ACKed this command payload.
+    var onCommandAcknowledged: (([UInt8]) -> Void)?
 
     private(set) var sequence: UInt8 = 0
     private(set) var queuedCount = 0
@@ -318,9 +320,11 @@ final class SonyProtocolEngine {
         sequence = frame.sequence
         ackTimer?.cancel()
         ackTimer = nil
+        let acknowledged = inFlight
         inFlight = nil
         inFlightBytes = []
         retransmissions = 0
+        if let acknowledged = acknowledged { onCommandAcknowledged?(acknowledged.payload) }
         pump()
     }
 
@@ -335,11 +339,13 @@ final class SonyProtocolEngine {
     }
 
     private func writeInFlight() {
-        _ = transmit?(inFlightBytes)
+        // Arm the timer first: a transport that delivers the ACK synchronously
+        // inside `transmit` must not leave a stale timer behind.
         ackTimer?.cancel()
         ackTimer = scheduler.schedule(after: configuration.ackTimeout) { [weak self] in
             self?.ackTimedOut()
         }
+        _ = transmit?(inFlightBytes)
     }
 
     private func ackTimedOut() {

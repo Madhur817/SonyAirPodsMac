@@ -59,6 +59,17 @@ enum SoundMode: String, CaseIterable, Identifiable, Equatable {
         }
     }
 
+    /// Next mode in the hotkey cycle, skipping modes the headset lacks.
+    func next(in supported: [SoundMode]) -> SoundMode? {
+        guard !supported.isEmpty else { return nil }
+        var candidate = next
+        for _ in 0..<SoundMode.allCases.count {
+            if supported.contains(candidate) { return candidate }
+            candidate = candidate.next
+        }
+        return nil
+    }
+
     var displayName: String {
         switch self {
         case .noiseCancelling: return "Noise Cancelling"
@@ -82,6 +93,31 @@ enum SoundMode: String, CaseIterable, Identifiable, Equatable {
         case .ambientSound: return "ear.fill"
         case .off: return "circle.slash"
         }
+    }
+}
+
+/// Which ambient-sound-control features a model has. Sony's budget models
+/// skip noise cancelling (and some skip ambient sound too).
+enum SoundControlSupport: Equatable {
+    case noiseCancellingAndAmbient
+    case ambientOnly
+    case none
+
+    var supportedModes: [SoundMode] {
+        switch self {
+        case .noiseCancellingAndAmbient: return [.noiseCancelling, .ambientSound, .off]
+        case .ambientOnly: return [.ambientSound, .off]
+        case .none: return []
+        }
+    }
+
+    /// Models without noise cancelling, by name. Everything else is assumed
+    /// to have both (all WH-1000XM*, WF-1000XM*, LinkBuds, WH-CH720N, WF-C700N).
+    static func forModel(named name: String) -> SoundControlSupport {
+        let upper = name.uppercased()
+        if ["WF-C510"].contains(where: { upper.contains($0) }) { return .ambientOnly }
+        if ["WF-C500", "WH-CH520"].contains(where: { upper.contains($0) }) { return .none }
+        return .noiseCancellingAndAmbient
     }
 }
 
@@ -129,6 +165,9 @@ enum SonyBatteryKind: Equatable {
     case single
     /// Left + right earbud.
     case dual
+    /// Left + right earbud, alternate request code some v2 earbuds use
+    /// (`0x01` instead of `0x09`). Replies decode as `.dual`.
+    case dualAlternate
     /// Charging case of true-wireless earbuds.
     case chargingCase
 }
@@ -199,7 +238,7 @@ enum SonyCommand {
             let type: UInt8
             switch kind {
             case .single: type = 0x00
-            case .dual: type = 0x01
+            case .dual, .dualAlternate: type = 0x01
             case .chargingCase: type = 0x02
             }
             return [MDRPayload.batteryRequestV1, type]
@@ -208,6 +247,7 @@ enum SonyCommand {
             switch kind {
             case .single: type = 0x00
             case .dual: type = 0x09
+            case .dualAlternate: type = 0x01
             case .chargingCase: type = 0x0A
             }
             return [MDRPayload.batteryRequestV2, type]

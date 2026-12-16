@@ -2,8 +2,10 @@
 //  SonyBluetoothManager.swift
 //  SonyAirPodsMac
 //
-//  Finds a connected Sony headset, opens the MDR RFCOMM control channel,
-//  runs the Init handshake and turns user intents into MDR commands.
+//  IOBluetooth adapter: finds a connected Sony headset, discovers and opens
+//  its MDR RFCOMM control channel, and hosts a SonyDeviceSession (all
+//  protocol logic lives there, testable without Bluetooth). Mirrors the
+//  session's status into SonyHeadphoneState for the UI.
 //
 //  Threading: IOBluetooth delivers connect notifications and RFCOMM delegate
 //  callbacks on the main run loop, so this class is used only from the main
@@ -12,27 +14,6 @@
 
 import Foundation
 import IOBluetooth
-
-/// Something the user asked for. Resolved to bytes at send time, because the
-/// payload depends on the protocol version learned in the handshake.
-enum SonyIntent {
-    case applySoundMode
-    case setUpscaling(Bool)
-    case setSpeakToChat(Bool)
-    case setEqualizer(SonyEQPreset)
-    case refreshStatus
-
-    /// Intents with the same key replace each other while queued.
-    fileprivate var coalescingKey: String {
-        switch self {
-        case .applySoundMode: return "soundMode"
-        case .setUpscaling: return "upscaling"
-        case .setSpeakToChat: return "speakToChat"
-        case .setEqualizer: return "equalizer"
-        case .refreshStatus: return "refresh"
-        }
-    }
-}
 
 final class SonyBluetoothManager: NSObject {
 
@@ -44,16 +25,10 @@ final class SonyBluetoothManager: NSObject {
     /// The headset disconnected.
     var onDeviceDisconnected: (() -> Void)?
 
-    // MARK: Tunables
-
-    private let handshakeTimeout: TimeInterval = 2.5
-    private let readyAnnouncementTimeout: TimeInterval = 2.0
-    private let maxOpenAttempts = 3
-
     // MARK: State
 
     let state: SonyHeadphoneState
-    private let engine: SonyProtocolEngine
+    private var session: SonyDeviceSession?
 
     private var connectNotification: IOBluetoothUserNotification?
     private var disconnectNotification: IOBluetoothUserNotification?
@@ -66,42 +41,17 @@ final class SonyBluetoothManager: NSObject {
         let versionHint: SonyProtocolVersion
     }
 
+    private let maxOpenAttempts = 3
     private var candidates: [ChannelCandidate] = []
     private var candidateIndex = 0
     private var openAttempts = 0
-    private var isOpening = false
     private var sdpQueryInFlight = false
-
-    private var ancLayout: SonyANCLayout?
-    /// A sound-mode change waiting for the first ANC reply, because the
-    /// payload layout differs between models and isn't known yet.
-    private var soundModeAwaitingLayout = false
-    private var layoutFallbackTimer: DispatchWorkItem?
-    private var pendingIntents: [SonyIntent] = []
-    private var handshakeTimer: DispatchWorkItem?
-    private var readyTimer: DispatchWorkItem?
-    private var hasAnnouncedConnection = false
 
     // MARK: Init
 
     init(state: SonyHeadphoneState) {
         self.state = state
-        self.engine = SonyProtocolEngine()
         super.init()
-
-        engine.transmit = { [weak self] bytes in
-            guard let self = self else { return false }
-            let ok = self.write(bytes)
-            self.log("TX \(DiagnosticLog.hex(bytes))\(ok ? "" : "  (write failed)")")
-            return ok
-        }
-        engine.onFrame = { [weak self] frame in self?.handle(frame) }
-        engine.onFramingError = { [weak self] error in
-            self?.log("dropped malformed frame: \(error)")
-        }
-        engine.onCommandDropped = { [weak self] payload in
-            self?.log("no ACK after retries, dropped: \(DiagnosticLog.hex(payload))")
-        }
     }
 
     deinit {
@@ -131,154 +81,48 @@ final class SonyBluetoothManager: NSObject {
     /// Opens the control channel if Sony closed it while idle. Call when the
     /// popover opens or before any user-triggered command.
     func ensureControlChannel() {
-        guard let device = device, device.isConnected() else { return }
-        if let channel = channel, channel.isOpen() { return }
-        guard !isOpening else { return }
-
-        if candidates.isEmpty {
-            candidates = Self.channelCandidates(for: device)
-            candidateIndex = 0
-        }
-        guard candidateIndex < candidates.count else {
-            if !sdpQueryInFlight {
-                sdpQueryInFlight = true
-                state.isConnecting = true
-                let status = device.performSDPQuery(self, uuids: Self.sonyServiceUUIDs)
-                if status != kIOReturnSuccess {
-                    sdpQueryInFlight = false
-                    state.isConnecting = false
-                    state.lastError = "Service discovery failed (\(status))."
-                }
-            }
-            return
-        }
-        openChannel(on: device, candidate: candidates[candidateIndex])
+        session?.ensureChannelOpen()
     }
 
-    func refreshStatus() {
-        perform(.refreshStatus)
-    }
+    func refreshStatus() { session?.refreshStatus() }
 
-    func setSoundMode(_ mode: SoundMode) {
-        log("user: sound mode -> \(mode.rawValue) (channel open: \(state.isRFCOMMChannelOpen), handshake: \(state.isHandshakeComplete))")
-        state.soundMode = mode
-        perform(.applySoundMode)
-    }
+    func setSoundMode(_ mode: SoundMode) { session?.setSoundMode(mode) }
 
     /// Advances Noise Cancelling -> Ambient -> Off. Returns the new mode, or
     /// nil if no supported headset is connected.
     @discardableResult
     func cycleSoundMode() -> SoundMode? {
-        guard state.isDeviceConnected else { return nil }
-        let next = state.soundMode.next
-        setSoundMode(next)
-        return next
+        guard state.isDeviceConnected, let session = session else { return nil }
+        return session.cycleSoundMode()
     }
 
-    func setAmbientLevel(_ level: Int) {
-        state.ambientLevel = min(max(level, SonyCommand.ambientLevelRange.lowerBound),
-                                 SonyCommand.ambientLevelRange.upperBound)
-        if state.soundMode == .ambientSound { perform(.applySoundMode) }
+    func setAmbientLevel(_ level: Int) { session?.setAmbientLevel(level) }
+    func setFocusOnVoice(_ enabled: Bool) { session?.setFocusOnVoice(enabled) }
+    func setDSEE(_ enabled: Bool) { session?.setDSEE(enabled) }
+    func setSpeakToChat(_ enabled: Bool) { session?.setSpeakToChat(enabled) }
+    func setEqualizer(_ preset: SonyEQPreset) { session?.setEqualizer(preset) }
+
+    /// Snapshot of the connection plus the recent packet trace, for bug reports.
+    func diagnosticsReport() -> String {
+        let info = Bundle.main.infoDictionary
+        let appVersion = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        var header = [
+            "SonyAirPodsMac \(appVersion) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Device: \(state.deviceName.isEmpty ? "none" : state.deviceName)  connected: \(state.isDeviceConnected)",
+            session?.diagnosticsSummary ?? "No session",
+            "UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)",
+            "Battery: single=\(describe(state.battery)) L=\(describe(state.leftBattery)) "
+                + "R=\(describe(state.rightBattery)) case=\(describe(state.caseBattery))",
+            "RFCOMM candidates: " + candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }.joined(separator: ", ")
+        ]
+        if let error = state.lastError { header.append("Last error: \(error)") }
+        return header.joined(separator: "\n") + "\n\n--- trace (TX = Mac to headset, RX = headset to Mac) ---\n"
+            + DiagnosticLog.shared.text
     }
 
-    func setFocusOnVoice(_ enabled: Bool) {
-        state.focusOnVoice = enabled
-        if state.soundMode == .ambientSound { perform(.applySoundMode) }
-    }
-
-    func setDSEE(_ enabled: Bool) {
-        state.dseeEnabled = enabled
-        perform(.setUpscaling(enabled))
-    }
-
-    func setSpeakToChat(_ enabled: Bool) {
-        state.speakToChatEnabled = enabled
-        perform(.setSpeakToChat(enabled))
-    }
-
-    func setEqualizer(_ preset: SonyEQPreset) {
-        state.equalizerPreset = preset
-        perform(.setEqualizer(preset))
-    }
-
-    // MARK: Intent dispatch
-
-    private func perform(_ intent: SonyIntent) {
-        guard state.isDeviceConnected else { return }
-        if state.isHandshakeComplete, let channel = channel, channel.isOpen(), let version = state.protocolVersion {
-            send(intent, version: version)
-        } else {
-            // Silent reconnect: queue the command and fire it after the handshake.
-            pendingIntents.removeAll { $0.coalescingKey == intent.coalescingKey }
-            pendingIntents.append(intent)
-            ensureControlChannel()
-        }
-    }
-
-    private func send(_ intent: SonyIntent, version: SonyProtocolVersion) {
-        let layout = ancLayout ?? .defaultLayout(for: version)
-        switch intent {
-        case .applySoundMode:
-            if ancLayout == nil {
-                deferSoundModeUntilLayoutKnown()
-                return
-            }
-            engine.send(SonyCommand.setSoundMode(state.soundMode,
-                                                 focusOnVoice: state.focusOnVoice,
-                                                 ambientLevel: state.ambientLevel,
-                                                 layout: layout))
-        case .setUpscaling(let enabled):
-            engine.send(SonyCommand.setUpscaling(enabled, version: version))
-        case .setSpeakToChat(let enabled):
-            engine.send(SonyCommand.setSpeakToChat(enabled, version: version))
-        case .setEqualizer(let preset):
-            engine.send(SonyCommand.setEqualizerPreset(preset, version: version))
-        case .refreshStatus:
-            sendStatusQueries(version: version)
-        }
-    }
-
-    private func deferSoundModeUntilLayoutKnown() {
-        guard !soundModeAwaitingLayout else { return }
-        soundModeAwaitingLayout = true
-        layoutFallbackTimer?.cancel()
-        let fallback = DispatchWorkItem { [weak self] in
-            guard let self = self, self.soundModeAwaitingLayout,
-                  let version = self.state.protocolVersion else { return }
-            // The headset never reported its ANC state; use the default layout.
-            self.soundModeAwaitingLayout = false
-            self.ancLayout = .defaultLayout(for: version)
-            self.send(.applySoundMode, version: version)
-        }
-        layoutFallbackTimer = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: fallback)
-    }
-
-    private func sendStatusQueries(version: SonyProtocolVersion) {
-        if state.deviceForm == .earbuds {
-            engine.send(SonyCommand.batteryRequest(.dual, version: version))
-            engine.send(SonyCommand.batteryRequest(.chargingCase, version: version))
-        } else {
-            engine.send(SonyCommand.batteryRequest(.single, version: version))
-        }
-
-        switch version {
-        case .v1:
-            engine.send(SonyCommand.soundModeRequest(layout: ancLayout ?? .defaultLayout(for: .v1)))
-        case .v2:
-            if let layout = ancLayout {
-                engine.send(SonyCommand.soundModeRequest(layout: layout))
-            } else {
-                // v2 models use one of two ANC sub-commands. Ask with both; the
-                // reply tells us which one this headset speaks (0x17 wins).
-                engine.send(SonyCommand.soundModeRequest(layout: .v2(subcode: 0x15, hasWindByte: false)))
-                engine.send(SonyCommand.soundModeRequest(layout: .v2(subcode: 0x17, hasWindByte: false)))
-            }
-        }
-
-        engine.send(SonyCommand.upscalingRequest(version: version))
-        engine.send(SonyCommand.speakToChatRequest(version: version))
-        engine.send(SonyCommand.equalizerRequest(version: version))
+    private func describe(_ reading: BatteryReading?) -> String {
+        guard let r = reading else { return "-" }
+        return "\(r.level)%\(r.isCharging ? "+" : "")"
     }
 
     // MARK: Device discovery
@@ -318,26 +162,25 @@ final class SonyBluetoothManager: NSObject {
             selector: #selector(bluetoothDeviceDisconnected(_:device:))
         )
 
-        state.resetForNewDevice(name: newDevice.name ?? "Sony Headphones",
-                                address: newDevice.addressString ?? "")
-        log("attached \(state.deviceName) [\(state.deviceForm)]")
+        let name = newDevice.name ?? "Sony Headphones"
+        state.resetForNewDevice(name: name, address: newDevice.addressString ?? "")
         state.isDeviceConnected = true
-        hasAnnouncedConnection = false
+        log("attached \(name)")
 
-        // Show the HUD as soon as the first battery reading arrives, or after
-        // a short timeout with whatever we have.
-        let ready = DispatchWorkItem { [weak self] in self?.announceConnectionIfNeeded() }
-        readyTimer = ready
-        DispatchQueue.main.asyncAfter(deadline: .now() + readyAnnouncementTimeout, execute: ready)
+        let session = SonyDeviceSession(deviceName: name, transport: self)
+        session.log = { DiagnosticLog.shared.log($0) }
+        session.onStatusChange = { [weak self] status in self?.state.apply(status) }
+        session.onReady = { [weak self] in
+            guard let self = self, self.state.isDeviceConnected else { return }
+            self.onDeviceReady?()
+        }
+        self.session = session
+        state.apply(session.status)
 
-        perform(.refreshStatus)
+        session.refreshStatus()
     }
 
     private func detach() {
-        handshakeTimer?.cancel()
-        handshakeTimer = nil
-        readyTimer?.cancel()
-        readyTimer = nil
         disconnectNotification?.unregister()
         disconnectNotification = nil
         if let channel = channel {
@@ -346,25 +189,11 @@ final class SonyBluetoothManager: NSObject {
         }
         channel = nil
         device = nil
+        session = nil
         candidates = []
         candidateIndex = 0
         openAttempts = 0
-        isOpening = false
         sdpQueryInFlight = false
-        ancLayout = nil
-        soundModeAwaitingLayout = false
-        layoutFallbackTimer?.cancel()
-        layoutFallbackTimer = nil
-        pendingIntents.removeAll()
-        engine.reset()
-    }
-
-    private func announceConnectionIfNeeded() {
-        guard !hasAnnouncedConnection, state.isDeviceConnected else { return }
-        hasAnnouncedConnection = true
-        readyTimer?.cancel()
-        readyTimer = nil
-        onDeviceReady?()
     }
 
     // MARK: SDP
@@ -407,7 +236,7 @@ final class SonyBluetoothManager: NSObject {
         // SDP records may not be cached yet for a freshly paired device; fall
         // back to Sony's model naming and let the SDP query confirm later.
         let name = (device.name ?? "").uppercased()
-        return ["WH-1000XM", "WF-1000XM", "WH-CH720N", "LINKBUDS"].contains { name.contains($0) }
+        return ["WH-1000XM", "WF-1000XM", "WH-CH", "WF-C", "LINKBUDS"].contains { name.contains($0) }
     }
 
     /// IOBluetoothDevice async SDP callback (informal protocol).
@@ -417,23 +246,42 @@ final class SonyBluetoothManager: NSObject {
         candidates = Self.channelCandidates(for: device)
         candidateIndex = 0
         if candidates.isEmpty {
-            state.isConnecting = false
-            state.lastError = status == kIOReturnSuccess
+            session?.transportDidFailToOpen(status == kIOReturnSuccess
                 ? "This device doesn't expose Sony's control service."
-                : "Service discovery failed (\(status))."
-            pendingIntents.removeAll()
+                : "Service discovery failed (\(status)).")
         } else {
-            ensureControlChannel()
+            openNextCandidate()
         }
     }
 
-    // MARK: RFCOMM
+    // MARK: RFCOMM opening
 
-    private func openChannel(on device: IOBluetoothDevice, candidate: ChannelCandidate) {
-        log("opening RFCOMM channel \(candidate.channelID) (SDP hint \(candidate.versionHint.rawValue))")
-        isOpening = true
+    private func openNextCandidate() {
+        guard let device = device, device.isConnected() else {
+            session?.transportDidFailToOpen("Headset is not connected.")
+            return
+        }
+
+        if candidates.isEmpty {
+            candidates = Self.channelCandidates(for: device)
+            candidateIndex = 0
+        }
+        guard candidateIndex < candidates.count else {
+            guard !sdpQueryInFlight else { return }
+            sdpQueryInFlight = true
+            log("no cached MDR service record; running SDP query")
+            let status = device.performSDPQuery(self, uuids: Self.sonyServiceUUIDs)
+            if status != kIOReturnSuccess {
+                sdpQueryInFlight = false
+                session?.transportDidFailToOpen("Service discovery failed (\(status)).")
+            }
+            return
+        }
+
+        let candidate = candidates[candidateIndex]
         openAttempts += 1
-        state.isConnecting = true
+        session?.versionHint = candidate.versionHint
+        log("opening RFCOMM channel \(candidate.channelID) (SDP hint \(candidate.versionHint.rawValue)), attempt \(openAttempts)")
 
         var newChannel: IOBluetoothRFCOMMChannel?
         let status = device.openRFCOMMChannelAsync(&newChannel,
@@ -448,27 +296,40 @@ final class SonyBluetoothManager: NSObject {
 
     private func channelOpenFailed(status: IOReturn) {
         log("RFCOMM open failed (\(status))")
-        isOpening = false
         channel = nil
         if candidateIndex + 1 < candidates.count {
             // The other MDR service may be the one this model answers on.
             candidateIndex += 1
-            ensureControlChannel()
+            openNextCandidate()
         } else if openAttempts < maxOpenAttempts {
             candidateIndex = 0
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.ensureControlChannel()
+                self?.openNextCandidate()
             }
         } else {
             openAttempts = 0
             candidateIndex = 0
-            state.isConnecting = false
-            state.lastError = "Couldn't open the headset's control channel (\(status))."
-            pendingIntents.removeAll()
+            session?.transportDidFailToOpen("Couldn't open the headset's control channel (\(status)).")
         }
     }
 
-    private func write(_ bytes: [UInt8]) -> Bool {
+    private func log(_ message: String) {
+        DiagnosticLog.shared.log(message)
+    }
+}
+
+// MARK: - SonyTransport
+
+extension SonyBluetoothManager: SonyTransport {
+
+    var isOpen: Bool { channel?.isOpen() ?? false }
+
+    func openChannel() {
+        openAttempts = 0
+        openNextCandidate()
+    }
+
+    func write(_ bytes: [UInt8]) -> Bool {
         guard let channel = channel, channel.isOpen() else { return false }
         var buffer = bytes
         let mtu = max(Int(channel.getMTU()), 1)
@@ -487,130 +348,6 @@ final class SonyBluetoothManager: NSObject {
         }
         return ok
     }
-
-    // MARK: Handshake
-
-    private func beginHandshake() {
-        engine.reset()
-        engine.send(SonyCommand.initRequest())
-
-        handshakeTimer?.cancel()
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self = self, !self.state.isHandshakeComplete else { return }
-            // No Init reply. Fall back to what the SDP record suggested.
-            let hint = self.candidates.indices.contains(self.candidateIndex)
-                ? self.candidates[self.candidateIndex].versionHint : .v1
-            self.log("no Init reply; assuming protocol \(hint.rawValue)")
-            self.completeHandshake(version: self.state.protocolVersion ?? hint)
-        }
-        handshakeTimer = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + handshakeTimeout, execute: timeout)
-    }
-
-    private func completeHandshake(version: SonyProtocolVersion) {
-        handshakeTimer?.cancel()
-        handshakeTimer = nil
-        if state.protocolVersion != version { ancLayout = nil }
-        log("handshake complete: protocol \(version.rawValue), queued intents \(pendingIntents.count)")
-        state.protocolVersion = version
-        state.isHandshakeComplete = true
-        state.isConnecting = false
-        state.lastError = nil
-        openAttempts = 0
-
-        let queued = pendingIntents
-        pendingIntents.removeAll()
-        // Status first so the UI fills in, then the user's queued changes.
-        // The device answers commands in order, so a queued change always
-        // lands after the status replies and wins.
-        let hasRefresh = queued.contains { if case .refreshStatus = $0 { return true } else { return false } }
-        if !hasRefresh { sendStatusQueries(version: version) }
-        for intent in queued { send(intent, version: version) }
-    }
-
-    // MARK: Incoming
-
-    private func handle(_ frame: MDRFrame) {
-        guard let event = SonyPayloadDecoder.decode(frame.payload, version: state.protocolVersion) else {
-            log("   payload not decoded: \(DiagnosticLog.hex(frame.payload))")
-            return
-        }
-        log("   decoded \(event)")
-        switch event {
-        case .protocolInfo(let version):
-            if !state.isHandshakeComplete { completeHandshake(version: version) }
-
-        case let .battery(kind, level, charging, rightLevel, rightCharging):
-            switch kind {
-            case .single:
-                state.battery = BatteryReading(level: level, isCharging: charging)
-            case .dual:
-                state.deviceForm = .earbuds
-                state.leftBattery = level > 0 ? BatteryReading(level: level, isCharging: charging) : nil
-                if let r = rightLevel, r > 0 {
-                    state.rightBattery = BatteryReading(level: r, isCharging: rightCharging ?? false)
-                } else {
-                    state.rightBattery = nil
-                }
-            case .chargingCase:
-                state.caseBattery = BatteryReading(level: level, isCharging: charging)
-            }
-            announceConnectionIfNeeded()
-
-        case let .soundMode(mode, focusOnVoice, level, layout):
-            if ancLayout != layout { log("ANC layout learned: \(layout)") }
-            ancLayout = layout
-            if soundModeAwaitingLayout {
-                // The user already picked a mode; apply it instead of
-                // showing the headset's old one.
-                soundModeAwaitingLayout = false
-                layoutFallbackTimer?.cancel()
-                layoutFallbackTimer = nil
-                if let version = state.protocolVersion { send(.applySoundMode, version: version) }
-                return
-            }
-            state.soundMode = mode
-            state.focusOnVoice = focusOnVoice
-            if SonyCommand.ambientLevelRange.contains(level) {
-                state.ambientLevel = level
-            }
-
-        case .upscaling(let enabled):
-            state.supportsDSEE = true
-            state.dseeEnabled = enabled
-
-        case .speakToChat(let enabled):
-            state.supportsSpeakToChat = true
-            state.speakToChatEnabled = enabled
-
-        case .equalizer(let preset):
-            state.supportsEqualizer = true
-            state.equalizerPreset = preset
-        }
-    }
-
-    // MARK: Helpers
-
-    private func log(_ message: String) {
-        DiagnosticLog.shared.log(message)
-    }
-
-    /// Snapshot of the connection plus the recent packet trace, for bug reports.
-    func diagnosticsReport() -> String {
-        let info = Bundle.main.infoDictionary
-        let appVersion = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
-        var header = [
-            "SonyAirPodsMac \(appVersion) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
-            "Device: \(state.deviceName.isEmpty ? "none" : state.deviceName) [\(state.deviceForm)]",
-            "Connected: \(state.isDeviceConnected)  RFCOMM open: \(state.isRFCOMMChannelOpen)  handshake: \(state.isHandshakeComplete)",
-            "Protocol: \(state.protocolVersion?.rawValue ?? "unknown")  ANC layout: \(ancLayout.map { "\($0)" } ?? "unknown")",
-            "UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)",
-            "RFCOMM candidates: " + candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }.joined(separator: ", ")
-        ]
-        if let error = state.lastError { header.append("Last error: \(error)") }
-        return header.joined(separator: "\n") + "\n\n--- trace (TX = Mac to headset, RX = headset to Mac) ---\n"
-            + DiagnosticLog.shared.text
-    }
 }
 
 // MARK: - IOBluetoothRFCOMMChannelDelegate
@@ -619,10 +356,9 @@ extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
 
     func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
         guard rfcommChannel === channel else { return }
-        isOpening = false
         if error == kIOReturnSuccess {
-            state.isRFCOMMChannelOpen = true
-            beginHandshake()
+            openAttempts = 0
+            session?.transportDidOpen()
         } else {
             channelOpenFailed(status: error)
         }
@@ -632,30 +368,15 @@ extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
                            data dataPointer: UnsafeMutableRawPointer!,
                            length dataLength: Int) {
         guard rfcommChannel === channel, let dataPointer = dataPointer, dataLength > 0 else { return }
-        let bytes = Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
-        log("RX \(DiagnosticLog.hex(bytes))")
-        engine.receive(bytes)
+        session?.receive(Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength)))
     }
 
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         guard rfcommChannel === channel else { return }
-        log("RFCOMM channel closed by headset (device still connected: \(device?.isConnected() ?? false))")
         // Sony closes idle control channels while A2DP stays up. Keep the
-        // device "connected" and reopen lazily on the next interaction.
+        // device "connected"; the session reopens on the next interaction.
         channel = nil
-        isOpening = false
-        handshakeTimer?.cancel()
-        handshakeTimer = nil
-        engine.reset()
-        if soundModeAwaitingLayout {
-            soundModeAwaitingLayout = false
-            layoutFallbackTimer?.cancel()
-            layoutFallbackTimer = nil
-            pendingIntents.append(.applySoundMode)
-        }
-        state.isRFCOMMChannelOpen = false
-        state.isHandshakeComplete = false
-        state.isConnecting = false
+        session?.transportDidClose()
         state.isDeviceConnected = device?.isConnected() ?? false
     }
 }

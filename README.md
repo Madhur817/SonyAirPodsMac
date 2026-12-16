@@ -1,6 +1,6 @@
 # SonyAirPodsMac
 
-A menu-bar-only macOS 13+ companion for Sony headphones (WH-1000XM3–XM6, WF-1000XM4/XM5, LinkBuds, WH-CH720N) with an AirPods-style experience:
+A menu-bar-only macOS 13+ companion for Sony headphones (WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C510/C700N, LinkBuds, WH-CH720N) with an AirPods-style experience:
 
 - Menu bar popover with Noise Cancelling / Ambient / Off pills, ambient level and Focus on Voice, EQ preset, DSEE Extreme and Speak-to-Chat
 - Floating HUD banner when the headset connects (battery ring, %, sound mode) that dismisses itself after 3 s
@@ -21,7 +21,7 @@ On first launch, macOS asks for Bluetooth permission (`NSBluetoothAlwaysUsageDes
 
 ## Tests
 
-The protocol core (framing, byte-stuffing, checksum, stream parser, ACK state machine, command payloads, reply decoding) has no Bluetooth dependency and builds as a standalone Swift package:
+The protocol core has no Bluetooth dependency and builds as a standalone Swift package. It covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, and `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
@@ -34,11 +34,12 @@ In Xcode, the same tests run as the `SonyAirPodsMacTests` target (⌘U).
 ```
 SonyAirPodsMac/
 ├── App/          SonyAirPodsMacApp.swift (@main), AppDelegate.swift (status item, popover, HUD panel)
-├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
+├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter), SonyDeviceSession.swift (protocol logic),
+│                 SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, VisualEffectBlur.swift
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon)
-Tests/SonyAirPodsMacTests/SonyProtocolEngineTests.swift
+Tests/SonyAirPodsMacTests/   protocol + session tests, FakeSonyHeadset (TestSupport.swift)
 ```
 
 ## How the connection works
@@ -48,6 +49,13 @@ Tests/SonyAirPodsMacTests/SonyProtocolEngineTests.swift
 3. **Handshake:** the app sends Init (`00 00`). The reply's payload length gives the protocol version (4 bytes = v1, 8 bytes = v2). If no reply arrives within 2.5 s, the version is taken from the SDP UUID.
 4. Status queries follow: battery, ANC state, DSEE, Speak-to-Chat, EQ. For ANC on v2, the app asks with both sub-commands (`0x15` and `0x17`) and learns the headset's payload layout from its reply.
 5. **Idle close:** Sony closes the control channel when no audio is playing. `rfcommChannelClosed` marks the channel closed but keeps the device connected. Opening the popover, pressing the hotkey or changing a control reopens the channel. The command waits in a queue (one per kind, newest wins) and is sent after the new handshake.
+
+## Model differences
+
+- **Noise cancelling:** looked up by model name (`SoundControlSupport.forModel`). The WF-C510 has Ambient Sound only: the popover hides the Noise Cancelling pill and ⌥⌘A toggles Ambient ↔ Off. The WF-C500 and WH-CH520 have neither, so the sound-mode section is hidden.
+- **Earbud batteries:** flagship earbuds answer the L/R query `22 09`, budget ones (WF-C500/C510/C700N) only `22 01`. v2 earbuds are asked with both. Over-ear vs earbuds is guessed from the name, then settled by which battery replies arrive.
+- **DSEE, Speak-to-Chat, EQ:** a control is hidden if the headset doesn't answer its query within 4 s.
+- To report a misbehaving model: **⋯ → Copy Diagnostics** in the popover copies a packet trace.
 
 ## Protocol corrections vs. the original spec
 

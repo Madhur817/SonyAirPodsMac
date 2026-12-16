@@ -13,32 +13,6 @@ import XCTest
 @testable import SonyAirPodsMac
 #endif
 
-// MARK: - Test doubles
-
-private final class ManualScheduler: MDRScheduler {
-    final class Token: MDRCancellable {
-        var cancelled = false
-        func cancel() { cancelled = true }
-    }
-
-    private(set) var pending: [(Token, () -> Void)] = []
-
-    func schedule(after delay: TimeInterval, _ block: @escaping () -> Void) -> MDRCancellable {
-        let token = Token()
-        pending.append((token, block))
-        return token
-    }
-
-    /// Fires every timer that is still active.
-    func fireAll() {
-        let timers = pending
-        pending.removeAll()
-        for (token, block) in timers where !token.cancelled { block() }
-    }
-
-    var activeCount: Int { pending.filter { !$0.0.cancelled }.count }
-}
-
 // MARK: - Codec
 
 final class MDRCodecTests: XCTestCase {
@@ -250,6 +224,25 @@ final class SonyProtocolEngineTests: XCTestCase {
         XCTAssertTrue(engine.isIdle)
     }
 
+    func testSynchronousAckLeavesNoStaleTimer() throws {
+        var acked: [[UInt8]] = []
+        engine.onCommandAcknowledged = { acked.append($0) }
+        // A transport that ACKs inside the write call.
+        engine.transmit = { [unowned self] bytes in
+            written.append(bytes)
+            if let frame = try? MDRCodec.decode(bytes), frame.type != .ack {
+                engine.receive(MDRCodec.encode(SonyProtocolEngine.ackFrame(forReceivedSequence: frame.sequence)))
+            }
+            return true
+        }
+        engine.send([0x00, 0x00])
+        engine.send([0x10, 0x00])
+        XCTAssertEqual(written.count, 2)
+        XCTAssertEqual(acked, [[0x00, 0x00], [0x10, 0x00]])
+        XCTAssertEqual(scheduler.activeCount, 0)
+        XCTAssertTrue(engine.isIdle)
+    }
+
     func testResetClearsQueueAndSequence() {
         engine.send([0x00, 0x00])
         engine.receive(MDRCodec.encode(MDRFrame(type: .ack, sequence: 1, payload: [])))
@@ -312,6 +305,20 @@ final class SonyCommandTests: XCTestCase {
         XCTAssertEqual(SoundMode.noiseCancelling.next, .ambientSound)
         XCTAssertEqual(SoundMode.ambientSound.next, .off)
         XCTAssertEqual(SoundMode.off.next, .noiseCancelling)
+
+        let ambientOnly = SoundControlSupport.ambientOnly.supportedModes
+        XCTAssertEqual(SoundMode.off.next(in: ambientOnly), .ambientSound)
+        XCTAssertEqual(SoundMode.ambientSound.next(in: ambientOnly), .off)
+        XCTAssertEqual(SoundMode.noiseCancelling.next(in: ambientOnly), .ambientSound)
+        XCTAssertNil(SoundMode.off.next(in: []))
+    }
+
+    func testSoundControlSupportByModel() {
+        XCTAssertEqual(SoundControlSupport.forModel(named: "WF-C510"), .ambientOnly)
+        XCTAssertEqual(SoundControlSupport.forModel(named: "WF-C500"), .none)
+        XCTAssertEqual(SoundControlSupport.forModel(named: "WF-1000XM5"), .noiseCancellingAndAmbient)
+        XCTAssertEqual(SoundControlSupport.forModel(named: "WH-1000XM4"), .noiseCancellingAndAmbient)
+        XCTAssertEqual(SonyCommand.batteryRequest(.dualAlternate, version: .v2), [0x22, 0x01])
     }
 
     func testDecodeInitReplyDetectsVersion() {

@@ -15,17 +15,18 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain a lightweig
 - The Xcode project is generated from `project.yml` (XcodeGen). Never commit the `.xcodeproj`.
 - `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`.
 - Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon.
-- `Package.swift` builds only the Foundation-only protocol core (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`) so `swift test` works without Xcode. Keep those two files free of AppKit/IOBluetooth imports.
+- `Package.swift` builds only the Foundation-only protocol core (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`) so `swift test` works without Xcode. Keep those files free of AppKit/IOBluetooth/Combine imports. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
 
 ## 3. Architecture
 ```text
 SonyAirPodsMac/
 ├── App/          SonyAirPodsMacApp.swift, AppDelegate.swift (status item, popover, ConnectionHUDController)
-├── Bluetooth/    SonyBluetoothManager.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift
+├── Bluetooth/    SonyBluetoothManager.swift (IOBluetooth adapter only), SonyDeviceSession.swift (all
+│                 protocol logic, Foundation-only), SonyProtocolEngine.swift, SonyCommandDefinitions.swift
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, VisualEffectBlur.swift
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift
-Tests/SonyAirPodsMacTests/   protocol unit tests (shared by Xcode target and SwiftPM)
+Tests/SonyAirPodsMacTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 ```
 
 ## 4. Sony MDR Protocol (RFCOMM) — corrected and verified
@@ -52,7 +53,7 @@ Tests/SonyAirPodsMacTests/   protocol unit tests (shared by Xcode target and Swi
 | Function | v1 | v2 |
 |---|---|---|
 | Init | `00 00` | `00 00` |
-| Battery | `10 00` single / `10 01` L+R / `10 02` case; reply `11`, notify `13` | `22 00` / `22 09` / `22 0A`; reply `23`, notify `25` |
+| Battery | `10 00` single / `10 01` L+R / `10 02` case; reply `11`, notify `13` | `22 00` / `22 09` L+R (flagship) / `22 01` L+R (WF-C500/C510/C700N) / `22 0A`; reply `23`, notify `25` |
 | ANC get | `66 02` | `66 15` or `66 17` |
 | ANC set | `68 02 <00 off \| 11 on> <00 \| 02 wind-variant> <mode: NC=01 (wind: 02), else 00> 01 <voice> <level or 00 for NC>` | `68 <15\|17> 01 <on> <ambient?01:00> [02 if wind byte] <voice> <level>` |
 | ANC reply/notify | `67`/`69`, same layout, "on" reported as `01` | `67`/`69`, same layout |
@@ -60,7 +61,7 @@ Tests/SonyAirPodsMacTests/   protocol unit tests (shared by Xcode target and Swi
 | Speak-to-Chat | `F8 05 01 <on>`; get `F6 05` | `F8 0C <on ? 00 : 01> 01`; get `F6 0C` |
 | EQ preset | `58 01 <preset> 00`; get `56 01` | `58 00 <preset> 00`; get `56 00` |
 
-Ambient level is 1…20. EQ preset codes are in `SonyEQPreset`.
+Ambient level is 1…20. EQ preset codes are in `SonyEQPreset`. Models without noise cancelling (WF-C510 ambient-only; WF-C500, WH-CH520 neither) are listed in `SoundControlSupport.forModel`.
 
 ### 4.6 Idle disconnect and silent reconnect
 Sony closes idle RFCOMM channels while A2DP stays up. `rfcommChannelClosed` sets `isRFCOMMChannelOpen = false` but keeps `isDeviceConnected` while `device.isConnected()`. The channel reopens on popover open, hotkey or any control change. Queued intents (one per kind, newest wins) are sent after the new handshake. A sound-mode change waits for the first ANC reply when the layout isn't known yet, with a 1.5 s fallback to the default layout.
