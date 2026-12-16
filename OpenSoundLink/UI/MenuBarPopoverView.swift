@@ -13,7 +13,10 @@ import AppKit
 struct MenuBarPopoverView: View {
     @ObservedObject var state: SonyHeadphoneState
     let manager: SonyBluetoothManager
+    @ObservedObject var updater: UpdateController
     var onOpenMainWindow: () -> Void = {}
+    /// Opens Settings, where the Updates card offers the new version.
+    var onOpenUpdates: () -> Void = {}
     var onQuit: () -> Void = { NSApp.terminate(nil) }
 
     static let width: CGFloat = 320
@@ -191,6 +194,11 @@ struct MenuBarPopoverView: View {
 
     // MARK: Footer
 
+    private var availableUpdate: AvailableUpdate? {
+        if case .available(let update) = updater.phase { return update }
+        return nil
+    }
+
     private var footer: some View {
         HStack {
             Button(action: onOpenMainWindow) {
@@ -199,6 +207,15 @@ struct MenuBarPopoverView: View {
             .buttonStyle(.borderless)
             .keyboardShortcut(",")
             Spacer()
+            if let update = availableUpdate {
+                Button(action: onOpenUpdates) {
+                    Label("Update to \(update.version.description)", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Theme.accent)
+                .help("A new version is available")
+                Spacer()
+            }
             Button(action: onQuit) {
                 Label("Quit", systemImage: "power")
             }

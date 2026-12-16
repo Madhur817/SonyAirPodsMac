@@ -285,6 +285,23 @@ final class AssetSelectionTests: XCTestCase {
         XCTAssertEqual(try checksumName(["OpenSoundLink-1.2.0.zip", "SHA256SUMS"]), "SHA256SUMS")
         XCTAssertNil(try checksumName(["OpenSoundLink-1.2.0.zip", "OpenSoundLink-1.1.0.zip.sha256"]))
     }
+
+    func testIgnoresAssetsNotServedOverHTTPS() {
+        let release = GitHubRelease(
+            tagName: "v1.2.0",
+            htmlURL: URL(string: "https://github.com/example/OpenSoundLink/releases/tag/v1.2.0")!,
+            assets: [
+                GitHubRelease.Asset(name: "OpenSoundLink-1.2.0.zip",
+                                    browserDownloadURL: URL(string: "http://example.com/OpenSoundLink-1.2.0.zip")!, size: 1),
+                GitHubRelease.Asset(name: "OpenSoundLink-1.2.0.zip.sha256",
+                                    browserDownloadURL: URL(fileURLWithPath: "/tmp/OpenSoundLink-1.2.0.zip.sha256"), size: 1),
+            ]
+        )
+        XCTAssertNil(release.appArchive(appName: testAppName))
+        let archive = GitHubRelease.Asset(name: "OpenSoundLink-1.2.0.zip",
+                                          browserDownloadURL: URL(string: "https://github.com/example/a.zip")!, size: 1)
+        XCTAssertNil(release.checksumAsset(for: archive))
+    }
 }
 
 // MARK: - Checksums

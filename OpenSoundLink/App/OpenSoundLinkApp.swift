@@ -18,6 +18,9 @@ struct OpenSoundLinkApp: App {
             EmptyView()
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { appDelegate.checkForUpdates() }
+            }
             // ⌘, opens the main window's Settings page instead of an empty window.
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") { appDelegate.showMainWindow(section: .settings) }

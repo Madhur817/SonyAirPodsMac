@@ -50,6 +50,7 @@ struct MainWindowView: View {
     @ObservedObject var state: SonyHeadphoneState
     @ObservedObject var router: MainWindowRouter
     let manager: SonyBluetoothManager
+    let updater: UpdateController
 
     var body: some View {
         NavigationSplitView {
@@ -137,7 +138,7 @@ struct MainWindowView: View {
         case .voice: VoicePage(state: state, manager: manager)
         case .controls: ControlsPage(state: state, manager: manager)
         case .devices: ConnectionsPage(state: state, manager: manager)
-        case .settings: SettingsPage(state: state, manager: manager)
+        case .settings: SettingsPage(state: state, manager: manager, updater: updater)
         case .activity: ActivityPage(log: DiagnosticLog.shared, manager: manager)
         case .about: AboutPage()
         }

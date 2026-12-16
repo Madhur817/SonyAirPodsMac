@@ -414,6 +414,7 @@ struct ConnectionsPage: View {
 struct SettingsPage: View {
     @ObservedObject var state: SonyHeadphoneState
     let manager: SonyBluetoothManager
+    @ObservedObject var updater: UpdateController
 
     @AppStorage(AppSettings.hideMenuBarIconWhenDisconnected) private var hideWhenDisconnected = true
     @AppStorage(DeviceFinish.storageKey) private var finishRaw = DeviceFinish.black.rawValue
@@ -458,6 +459,9 @@ struct SettingsPage: View {
                         .fixedSize()
                     }
                 }
+            }
+            Card("Updates", subtitle: updater.versionDescription) {
+                UpdatesSettingsSection(controller: updater, showsHeader: false, showsCardBackground: false)
             }
             Card("Troubleshooting") {
                 RowStack {
@@ -602,7 +606,7 @@ struct AboutPage: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(AppInfo.name).font(.system(size: 18, weight: .bold))
                         Text(version).font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text("Free and open source under the GNU GPL v3. No account, no analytics: it talks only to your headphones over Bluetooth.")
+                        Text("Free and open source under the GNU GPL v3. No account, no analytics: it talks to your headphones over Bluetooth, and to GitHub only to check for updates.")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

@@ -259,6 +259,12 @@ struct GitHubRelease: Codable, Equatable {
     /// The version the tag names (`v1.2.0` → 1.2.0), if it is one.
     var version: SemanticVersion? { SemanticVersion(tagName) }
 
+    /// Assets downloadable over HTTPS. Any other URL (http, file…) is ignored,
+    /// whatever the release JSON says.
+    private var secureAssets: [Asset] {
+        assets.filter { $0.browserDownloadURL.scheme?.lowercased() == "https" }
+    }
+
     /// The app download for the app called `appName` (its CFBundleName):
     /// `<appName>-<version>.zip` as the release workflow names it, else
     /// another `.zip` whose name contains `appName`, else the release's only
@@ -271,9 +277,9 @@ struct GitHubRelease: Codable, Equatable {
         }
         for text in versionTexts {
             let expected = ReleaseAssetNaming.archiveName(appName: appName, version: text).lowercased()
-            if let asset = assets.first(where: { $0.name.lowercased() == expected }) { return asset }
+            if let asset = secureAssets.first(where: { $0.name.lowercased() == expected }) { return asset }
         }
-        let zips = assets.filter {
+        let zips = secureAssets.filter {
             let name = $0.name.lowercased()
             return name.hasSuffix(".zip") && !name.contains("dsym")
         }
@@ -292,7 +298,7 @@ struct GitHubRelease: Codable, Equatable {
         let candidates = [ReleaseAssetNaming.checksumName(archiveName: archive.name), "\(baseName).sha256",
                           "SHA256SUMS", "SHA256SUMS.txt"]
         for candidate in candidates.map({ $0.lowercased() }) {
-            if let asset = assets.first(where: { $0.name.lowercased() == candidate }) { return asset }
+            if let asset = secureAssets.first(where: { $0.name.lowercased() == candidate }) { return asset }
         }
         return nil
     }

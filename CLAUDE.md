@@ -9,14 +9,14 @@ Act as a Senior macOS Systems & SwiftUI Engineer. Build and maintain OpenSoundLi
 - **Control Center look:** `NSVisualEffectView` (`.popover` / `.hudWindow`), rounded pill controls, SF Symbols (`headphones` / `earbuds`).
 - **Floating connection HUD:** a borderless, non-activating `NSPanel` at the top-right of the active screen, showing the device name and glyph, a battery ring with %, and the sound mode. It dismisses itself after 3.0 s.
 - **Global shortcut ⌥⌘A** cycles Noise Cancelling → Ambient Sound → Off and briefly shows the HUD.
-- **Offline only:** no accounts, no analytics, local Bluetooth Classic RFCOMM only.
+- **Local first:** no accounts, no analytics; the headset is reached over Bluetooth Classic RFCOMM only. The one network use is the updater: an anonymous GET of the latest GitHub release about once a day (can be turned off), plus downloading an update. Never add other network calls.
 
 ## 2. Tech Stack
 - macOS 13.0+, SwiftUI, AppKit, IOBluetooth, CoreAudio, Carbon (hotkeys). Swift 5 language mode.
 - The Xcode project is generated from `project.yml` (XcodeGen). Never commit the `.xcodeproj`.
 - `Info.plist`: `LSUIElement = YES`, `NSBluetoothAlwaysUsageDescription`.
 - Entitlements: `com.apple.security.app-sandbox = false` (IOBluetooth RFCOMM needs it). Links IOBluetooth, CoreAudio, Carbon.
-- `Package.swift` builds only the Foundation-only protocol core (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`) so `swift test` works without Xcode. Keep those files free of AppKit/IOBluetooth/Combine imports. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
+- `Package.swift` builds only the Foundation-only parts so `swift test` works without Xcode (and on Linux): the protocol core `SonyMDRCore` (`SonyCommandDefinitions.swift`, `SonyProtocolEngine.swift`, `SonyDeviceSession.swift`) and the updater logic `UpdateCore` (`UpdateVersion.swift`). Keep those files free of AppKit/IOBluetooth/Combine imports. Put new protocol behaviour in the session and test it with `FakeSonyHeadset`.
 
 ## 3. Architecture
 ```text
@@ -28,8 +28,12 @@ OpenSoundLink/
 ├── Models/       SonyHeadphoneState.swift (ObservableObject; main thread only)
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, DeviceRenderView.swift, Theme.swift,
 │                 VisualEffectBlur.swift, MainWindow/ (MainWindowView, MyDevicePage, SettingsPages)
+├── Updates/      UpdateController.swift (@MainActor: check, download, verify, install, relaunch),
+│                 UpdateVersion.swift (Foundation-only logic), UpdatesSettingsSection.swift
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
 Tests/OpenSoundLinkTests/   protocol + session tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
+Tests/UpdateCoreTests/      updater logic tests
+packaging/homebrew/         cask template (filled in by the Release workflow)
 ```
 
 ## 4. Sony MDR Protocol (RFCOMM) — corrected and verified
@@ -97,3 +101,9 @@ Modelled on Open Sound Connect, which works reliably on macOS:
 - UI targets macOS 13: no `@Observable`, `onChange(of:initial:)`, `ContentUnavailableView` or `symbolEffect`.
 - Command bytes live only in `SonyCommandDefinitions.swift`, with a unit test for each payload.
 - Run `swift test` after any protocol change.
+
+## 6. Releases & updates
+- `.github/workflows/release.yml` runs on a pushed `v*` tag or "Run workflow" (`version`, `dry_run`). It builds with `MARKETING_VERSION` = the version and publishes `<APP_NAME>-<version>.zip` plus `.sha256` (names from `ReleaseAssetNaming`). A version with a suffix (`1.3.0-beta.1`) is a pre-release, which the updater skips. With a `HOMEBREW_TAP_TOKEN` secret it also writes `Casks/<app name, lowercased>.rb` to `<owner>/homebrew-tap`.
+- The updater reads the repository from the `UpdateGitHubRepository` Info.plist key. It installs only a zip that matches the release's SHA-256, has the same bundle ID, a newer version and an intact code signature; asset URLs must be HTTPS. Keep the bundle ID fixed from the first release on.
+- Builds are ad-hoc signed (no Developer ID yet): macOS may ask for Bluetooth access again after an update.
+- Never push a tag or publish a release without the user's go-ahead.

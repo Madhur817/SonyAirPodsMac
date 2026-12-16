@@ -11,13 +11,15 @@ import SwiftUI
 import Combine
 import Carbon.HIToolbox
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let state = SonyHeadphoneState()
+    private let updater = UpdateController()
     private lazy var bluetooth = SonyBluetoothManager(state: state)
     private lazy var audioMonitor = AudioRoutingMonitor(state: state)
     private lazy var hud = ConnectionHUDController(state: state)
-    private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth)
+    private lazy var mainWindow = MainWindowController(state: state, manager: bluetooth, updater: updater)
     private var hotkey: HotkeyManager?
 
     private var statusItem: NSStatusItem?
@@ -62,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("[%@] ⌥⌘A is already taken by another app", AppInfo.name)
         }
 
+        // The first automatic check runs about 15 s after launch, then daily.
+        updater.start()
+
         // First launch: show the window once, so the app is easy to find even
         // when the menu bar icon is hidden (no headphones connected yet).
         if !UserDefaults.standard.bool(forKey: AppSettings.hasShownWelcome) {
@@ -73,6 +78,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showMainWindow(section: MainSection? = nil) {
         closePopover()
         mainWindow.show(section: section)
+    }
+
+    /// "Check for Updates…" in the app menu: shows Settings, where the result
+    /// appears, and checks now.
+    func checkForUpdates() {
+        showMainWindow(section: .settings)
+        updater.checkForUpdates(userInitiated: true)
     }
 
     /// Opening the app again (Finder, Spotlight, Dock) shows the main window.
@@ -182,10 +194,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
-            rootView: MenuBarPopoverView(state: state, manager: bluetooth, onOpenMainWindow: { [weak self] in
-                self?.closePopover()
-                self?.mainWindow.show()
-            })
+            rootView: MenuBarPopoverView(state: state, manager: bluetooth, updater: updater,
+                                         onOpenMainWindow: { [weak self] in self?.showMainWindow() },
+                                         onOpenUpdates: { [weak self] in self?.showMainWindow(section: .settings) })
         )
     }
 
