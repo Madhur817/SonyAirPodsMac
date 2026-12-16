@@ -89,13 +89,18 @@ final class SonyBluetoothManager: NSObject {
         self.engine = SonyProtocolEngine()
         super.init()
 
-        engine.transmit = { [weak self] bytes in self?.write(bytes) ?? false }
-        engine.onFrame = { [weak self] frame in self?.handle(frame) }
-        engine.onFramingError = { error in
-            NSLog("[SonyMDR] dropped malformed frame: \(error)")
+        engine.transmit = { [weak self] bytes in
+            guard let self = self else { return false }
+            let ok = self.write(bytes)
+            self.log("TX \(DiagnosticLog.hex(bytes))\(ok ? "" : "  (write failed)")")
+            return ok
         }
-        engine.onCommandDropped = { payload in
-            NSLog("[SonyMDR] command not acknowledged: \(Self.hex(payload))")
+        engine.onFrame = { [weak self] frame in self?.handle(frame) }
+        engine.onFramingError = { [weak self] error in
+            self?.log("dropped malformed frame: \(error)")
+        }
+        engine.onCommandDropped = { [weak self] payload in
+            self?.log("no ACK after retries, dropped: \(DiagnosticLog.hex(payload))")
         }
     }
 
@@ -155,6 +160,7 @@ final class SonyBluetoothManager: NSObject {
     }
 
     func setSoundMode(_ mode: SoundMode) {
+        log("user: sound mode -> \(mode.rawValue) (channel open: \(state.isRFCOMMChannelOpen), handshake: \(state.isHandshakeComplete))")
         state.soundMode = mode
         perform(.applySoundMode)
     }
@@ -288,6 +294,7 @@ final class SonyBluetoothManager: NSObject {
     @objc private func bluetoothDeviceDisconnected(_ notification: IOBluetoothUserNotification,
                                                    device: IOBluetoothDevice) {
         guard device == self.device else { return }
+        log("device disconnected")
         detach()
         state.markDisconnected()
         onDeviceDisconnected?()
@@ -313,6 +320,7 @@ final class SonyBluetoothManager: NSObject {
 
         state.resetForNewDevice(name: newDevice.name ?? "Sony Headphones",
                                 address: newDevice.addressString ?? "")
+        log("attached \(state.deviceName) [\(state.deviceForm)]")
         state.isDeviceConnected = true
         hasAnnouncedConnection = false
 
@@ -422,6 +430,7 @@ final class SonyBluetoothManager: NSObject {
     // MARK: RFCOMM
 
     private func openChannel(on device: IOBluetoothDevice, candidate: ChannelCandidate) {
+        log("opening RFCOMM channel \(candidate.channelID) (SDP hint \(candidate.versionHint.rawValue))")
         isOpening = true
         openAttempts += 1
         state.isConnecting = true
@@ -438,6 +447,7 @@ final class SonyBluetoothManager: NSObject {
     }
 
     private func channelOpenFailed(status: IOReturn) {
+        log("RFCOMM open failed (\(status))")
         isOpening = false
         channel = nil
         if candidateIndex + 1 < candidates.count {
@@ -490,7 +500,7 @@ final class SonyBluetoothManager: NSObject {
             // No Init reply. Fall back to what the SDP record suggested.
             let hint = self.candidates.indices.contains(self.candidateIndex)
                 ? self.candidates[self.candidateIndex].versionHint : .v1
-            NSLog("[SonyMDR] no Init reply; assuming protocol \(hint.rawValue)")
+            self.log("no Init reply; assuming protocol \(hint.rawValue)")
             self.completeHandshake(version: self.state.protocolVersion ?? hint)
         }
         handshakeTimer = timeout
@@ -501,6 +511,7 @@ final class SonyBluetoothManager: NSObject {
         handshakeTimer?.cancel()
         handshakeTimer = nil
         if state.protocolVersion != version { ancLayout = nil }
+        log("handshake complete: protocol \(version.rawValue), queued intents \(pendingIntents.count)")
         state.protocolVersion = version
         state.isHandshakeComplete = true
         state.isConnecting = false
@@ -521,8 +532,10 @@ final class SonyBluetoothManager: NSObject {
 
     private func handle(_ frame: MDRFrame) {
         guard let event = SonyPayloadDecoder.decode(frame.payload, version: state.protocolVersion) else {
+            log("   payload not decoded: \(DiagnosticLog.hex(frame.payload))")
             return
         }
+        log("   decoded \(event)")
         switch event {
         case .protocolInfo(let version):
             if !state.isHandshakeComplete { completeHandshake(version: version) }
@@ -545,6 +558,7 @@ final class SonyBluetoothManager: NSObject {
             announceConnectionIfNeeded()
 
         case let .soundMode(mode, focusOnVoice, level, layout):
+            if ancLayout != layout { log("ANC layout learned: \(layout)") }
             ancLayout = layout
             if soundModeAwaitingLayout {
                 // The user already picked a mode; apply it instead of
@@ -577,8 +591,25 @@ final class SonyBluetoothManager: NSObject {
 
     // MARK: Helpers
 
-    fileprivate static func hex(_ bytes: [UInt8]) -> String {
-        bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+    private func log(_ message: String) {
+        DiagnosticLog.shared.log(message)
+    }
+
+    /// Snapshot of the connection plus the recent packet trace, for bug reports.
+    func diagnosticsReport() -> String {
+        let info = Bundle.main.infoDictionary
+        let appVersion = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        var header = [
+            "SonyAirPodsMac \(appVersion) on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Device: \(state.deviceName.isEmpty ? "none" : state.deviceName) [\(state.deviceForm)]",
+            "Connected: \(state.isDeviceConnected)  RFCOMM open: \(state.isRFCOMMChannelOpen)  handshake: \(state.isHandshakeComplete)",
+            "Protocol: \(state.protocolVersion?.rawValue ?? "unknown")  ANC layout: \(ancLayout.map { "\($0)" } ?? "unknown")",
+            "UI state: mode=\(state.soundMode.rawValue) ambient=\(state.ambientLevel) voice=\(state.focusOnVoice)",
+            "RFCOMM candidates: " + candidates.map { "ch\($0.channelID)/\($0.versionHint.rawValue)" }.joined(separator: ", ")
+        ]
+        if let error = state.lastError { header.append("Last error: \(error)") }
+        return header.joined(separator: "\n") + "\n\n--- trace (TX = Mac to headset, RX = headset to Mac) ---\n"
+            + DiagnosticLog.shared.text
     }
 }
 
@@ -602,11 +633,13 @@ extension SonyBluetoothManager: IOBluetoothRFCOMMChannelDelegate {
                            length dataLength: Int) {
         guard rfcommChannel === channel, let dataPointer = dataPointer, dataLength > 0 else { return }
         let bytes = Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
+        log("RX \(DiagnosticLog.hex(bytes))")
         engine.receive(bytes)
     }
 
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         guard rfcommChannel === channel else { return }
+        log("RFCOMM channel closed by headset (device still connected: \(device?.isConnected() ?? false))")
         // Sony closes idle control channels while A2DP stays up. Keep the
         // device "connected" and reopen lazily on the next interaction.
         channel = nil

@@ -258,6 +258,22 @@ struct MenuBarPopoverView: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
+            Menu {
+                Button("Copy Diagnostics") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(manager.diagnosticsReport(), forType: .string)
+                }
+                Button("Reconnect Control Channel") {
+                    manager.ensureControlChannel()
+                    manager.refreshStatus()
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More")
             Button("Quit", action: onQuit)
                 .buttonStyle(.borderless)
                 .font(.system(size: 11))
