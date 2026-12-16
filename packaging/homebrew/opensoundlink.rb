@@ -22,18 +22,9 @@ cask "__CASK_TOKEN__" do
 
   # The app updates itself, so `brew upgrade` leaves it alone (unless --greedy).
   auto_updates true
-
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "__APP_NAME__.app"
-
-  # Releases are ad-hoc signed, not notarized: without this, Gatekeeper
-  # refuses to open the app the first time.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args:         ["-dr", "com.apple.quarantine", "#{appdir}/__APP_NAME__.app"],
-                   must_succeed: false
-  end
 
   uninstall quit: "__BUNDLE_ID__"
 
@@ -47,4 +38,13 @@ cask "__CASK_TOKEN__" do
     "~/Library/Preferences/__BUNDLE_ID__.plist",
     "~/Library/Saved Application State/__BUNDLE_ID__.savedState",
   ]
+
+  # Releases are ad-hoc signed, not notarized. Homebrew no longer strips the
+  # quarantine flag, so macOS blocks the first launch, as it does for the
+  # disk image downloaded by hand.
+  caveats <<~EOS
+    __APP_NAME__ is not notarized, so macOS blocks its first launch.
+    Open it once, then allow it under
+      System Settings > Privacy & Security > Open Anyway
+  EOS
 end
