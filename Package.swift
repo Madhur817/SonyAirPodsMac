@@ -42,12 +42,11 @@ let package = Package(
             name: "HeadsetCore",
             path: "OpenSoundLink",
             exclude: ["App", "Models", "UI", "Updates", "Utilities", "Assets.xcassets", "Info.plist",
-                      "OpenSoundLink.entitlements", "Bluetooth/SonyBluetoothManager.swift", "Scenes/SceneStore.swift",
+                      "OpenSoundLink.entitlements", "Bluetooth", "Scenes/SceneStore.swift",
                       "Automation/AutomationController.swift", "Automation/ShortcutsActions.swift",
                       "Automation/SceneRulesSection.swift"],
-            sources: ["Brands", "Bluetooth/SonyCommandDefinitions.swift", "Bluetooth/SonyProtocolEngine.swift",
-                      "Bluetooth/SonyDeviceSession.swift", "Scenes/SoundScene.swift",
-                      "Automation/SceneAutomation.swift", "Automation/AutomationURL.swift"]
+            sources: ["Brands", "Scenes/SoundScene.swift", "Automation/SceneAutomation.swift",
+                      "Automation/AutomationURL.swift"]
         ),
         .testTarget(
             // Sony protocol, session, scene and automation tests (also built

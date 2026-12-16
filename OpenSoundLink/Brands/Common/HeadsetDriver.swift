@@ -8,9 +8,8 @@
 //  bytes (`HeadsetTransport`), and how a connected device is matched to a
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
-//  Phase 1: only the OPPO / OnePlus / realme session implements this. The Sony
-//  code keeps its own types until phase 2 moves it behind the same protocol.
-//  Not wired into the app yet.
+//  Sony (Brands/Sony) and OPPO / OnePlus / realme (Brands/OPPO) implement
+//  it; the app's HeadsetController runs whichever the connected device needs.
 //
 //  Foundation-only: built by the `HeadsetCore` SwiftPM target and tested on
 //  Linux. Not thread-safe: use from the main thread, like the Sony session.
@@ -374,7 +373,8 @@ protocol HeadsetDriver: AnyObject {
     /// Changes one of `snapshot.extras` (ignored if the headset lacks it).
     func set(settingID: String, value: HeadsetSettingValue)
     func setVolume(_ value: Int)
-    func sendPlaybackControl(_ control: HeadsetPlaybackControl)
+    /// A media key for the device that is playing.
+    func sendMediaKey(_ control: HeadsetPlaybackControl)
     func setSoundStyle(id: String)
 }
 
@@ -386,7 +386,7 @@ extension HeadsetDriver {
     }
     func set(settingID: String, value: HeadsetSettingValue) {}
     func setVolume(_ value: Int) {}
-    func sendPlaybackControl(_ control: HeadsetPlaybackControl) {}
+    func sendMediaKey(_ control: HeadsetPlaybackControl) {}
     func setSoundStyle(id: String) {}
 }
 

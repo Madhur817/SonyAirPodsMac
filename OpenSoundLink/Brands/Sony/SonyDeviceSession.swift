@@ -8,8 +8,9 @@
 //  protection.
 //
 //  Foundation-only so it runs against a simulated headset in unit tests.
-//  SonyBluetoothManager is the IOBluetooth adapter: it finds the device,
-//  opens the RFCOMM channel (SonyTransport) and mirrors `status` into the UI.
+//  It is the Sony `HeadsetDriver` (SonyDeviceSession+HeadsetDriver.swift):
+//  the app's RFCOMM transport opens the channel (SonyTransport) and
+//  HeadsetController mirrors `status` into the UI.
 //
 //  Not thread-safe: use from the main thread.
 //
@@ -264,9 +265,19 @@ final class SonyDeviceSession {
     /// Human-readable trace lines for diagnostics.
     var log: ((String) -> Void)?
 
+    /// The brand-neutral view of `status` changed (`HeadsetDriver`).
+    var onSnapshotChange: ((HeadsetSnapshot) -> Void)?
+
     private(set) var status: SonyDeviceStatus {
-        didSet { if status != oldValue { onStatusChange?(status) } }
+        didSet {
+            guard status != oldValue else { return }
+            onStatusChange?(status)
+            if let onSnapshotChange = onSnapshotChange { onSnapshotChange(snapshot) }
+        }
     }
+
+    /// The Bluetooth name the session was created with.
+    let deviceName: String
 
     /// ANC payload layout learned from the device (nil = not known yet).
     private(set) var ancLayout: SonyANCLayout?
@@ -353,6 +364,7 @@ final class SonyDeviceSession {
          transport: SonyTransport,
          scheduler: MDRScheduler = MainQueueScheduler(),
          timing: Timing = Timing()) {
+        self.deviceName = deviceName
         self.transport = transport
         self.scheduler = scheduler
         self.timing = timing
@@ -1800,7 +1812,7 @@ final class SonyDeviceSession {
         listeningCheckTimer?.cancel()
     }
 
-    private func trace(_ message: String) {
+    func trace(_ message: String) {
         log?(message)
     }
 
