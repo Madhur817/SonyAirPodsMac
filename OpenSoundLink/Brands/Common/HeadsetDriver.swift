@@ -30,6 +30,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case soundcore
     /// Nothing and its CMF sub-brand (the Nothing X protocol).
     case nothing
+    /// Bose (BMAP).
+    case bose
 
     var displayName: String {
         switch self {
@@ -37,6 +39,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .oppoFamily: return "OPPO, OnePlus, realme"
         case .soundcore: return "Soundcore"
         case .nothing: return "Nothing, CMF"
+        case .bose: return "Bose"
         }
     }
 }
@@ -467,6 +470,7 @@ enum HeadsetBrandDetector {
     /// which cached SDP records to check. Add a new brand's here too.
     static var knownServiceUUIDs: [String] {
         sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID]
+            + [BoseProtocol.vendorServiceUUID]
     }
 
     static func detect(_ device: HeadsetDeviceInfo) -> Match? {
@@ -485,6 +489,10 @@ enum HeadsetBrandDetector {
         if uuids.contains(NothingProtocol.serviceUUID) {
             return Match(brand: .nothing, evidence: .serviceUUID(NothingProtocol.serviceUUID))
         }
+        // Bose lists its vendor service on every model, though BMAP runs on SPP.
+        if uuids.contains(BoseProtocol.vendorServiceUUID) {
+            return Match(brand: .bose, evidence: .serviceUUID(BoseProtocol.vendorServiceUUID))
+        }
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
@@ -501,6 +509,9 @@ enum HeadsetBrandDetector {
         }
         if NothingProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .nothing, evidence: .name)
+        }
+        if BoseProtocol.nameLooksLikeBose(device.name) {
+            return Match(brand: .bose, evidence: .name)
         }
         return nil
     }

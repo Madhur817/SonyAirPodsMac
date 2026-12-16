@@ -8,7 +8,7 @@ A free, open-source companion for wireless headphones on macOS 13 or later. No a
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
-**Other brands: early support, untested on real earbuds.** OnePlus, OPPO and realme earbuds (OnePlus Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X, realme Buds Air7 Pro, Air 5 Pro, T310, T300, T200 and others in the same table), Nothing and CMF earbuds (Ear (1), Ear (2), Ear (stick), Ear (a), Ear (open), Ear (3), CMF Buds Pro 2) and Anker Soundcore (Life Q30, Life Tune, Space Q45, Space A40, Liberty 4 NC, Life P3, Life Note 3) are recognised and get battery, noise control, EQ presets and wearing status where their model is known; other models of those brands get battery only. Nobody has tried them on real earbuds yet, so reports are welcome. [docs/multi-brand.md](docs/multi-brand.md) has the research and the design.
+**Other brands: early support, untested on real earbuds.** OnePlus, OPPO and realme earbuds (OnePlus Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X, realme Buds Air7 Pro, Air 5 Pro, T310, T300, T200 and others in the same table), Nothing and CMF earbuds (Ear (1), Ear (2), Ear (stick), Ear (a), Ear (open), Ear (3), CMF Buds Pro 2) Anker Soundcore (Life Q30, Life Tune, Space Q45, Space A40, Liberty 4 NC, Life P3, Life Note 3) and Bose (QuietComfort 35 and 35 II, Noise Cancelling Headphones 700, QuietComfort 45, QuietComfort Headphones, QC Ultra Headphones, QC Ultra Earbuds (2nd Gen), QC Earbuds and Earbuds II) are recognised and get battery, noise control, EQ presets and wearing status where their model is known; other models of those brands get battery only. Nobody has tried them on real earbuds yet, so reports are welcome. [docs/multi-brand.md](docs/multi-brand.md) has the research and the design.
 
 ## Features
 
@@ -165,6 +165,7 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 - [QuickBuds](https://github.com/spizganed/QuickBuds) (GPL-3.0): the OPPO / OnePlus / realme protocol, its captured frames and the model list
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge): OPPO and Nothing protocol research
 - Nothing / CMF: EarA, something-x, nada, BudsLink and ear (web); [docs/multi-brand.md](docs/multi-brand.md) section 1b lists what each gave
+- Bose: [based-connect](https://github.com/Denton-L/based-connect) (Denton-L, GPL-3.0), [bose-rfcomm](https://github.com/kaledcorona/bose-rfcomm) (Kaled Corona-Romero, MIT / CC BY 4.0), [bosectl](https://github.com/aaronsb/bosectl) (Aaron Bockelie, MIT) and [BoseBar](https://github.com/mschoenbein/bosebar) (Markus Schönbein, MIT): the BMAP protocol, its model table and how macOS reaches it; [docs/multi-brand.md](docs/multi-brand.md) section 1e lists what each gave
 
 Apart from the Soundcore core (ported from OpenSCQ30, which is GPL-3.0 like this app), no code was copied; the byte layouts were re-implemented from these projects' documentation and captures.
 
