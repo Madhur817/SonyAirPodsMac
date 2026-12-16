@@ -293,6 +293,13 @@ final class HeadsetController: NSObject {
             let driver = OPPODeviceSession(deviceName: name, transport: transport, timing: .live)
             driver.onSilentLink = { [weak transport] in transport?.tryNextService() }
             startDriver(driver, transport: transport)
+        case .nothing:
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: [NothingProtocol.serviceUUID],
+                name: "Nothing",
+                missingMessage: "These earbuds don't expose the Nothing X control service.",
+                noAnswerMessage: "The earbuds didn't answer. If Nothing X is open on your phone, close it."))
+            startDriver(NothingDeviceSession(deviceName: name, transport: transport, timing: .live), transport: transport)
         }
     }
 

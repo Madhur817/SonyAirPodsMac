@@ -31,6 +31,8 @@ final class HeadsetDetectionTests: XCTestCase {
     func testOtherBrandsNeedEvidence() {
         XCTAssertEqual(brand("Buds", [OPPOProtocol.vendorServiceUUIDs[1]]), .oppoFamily)
         XCTAssertEqual(brand("OnePlus Buds 4"), .oppoFamily)
+        XCTAssertEqual(brand("Buds", [NothingProtocol.serviceUUID.lowercased()]), .nothing)
+        XCTAssertEqual(brand("Nothing Ear (2)"), .nothing)
         XCTAssertNil(brand("Buds", [OPPOProtocol.serialPortServiceUUID]), "plain SPP is never evidence")
         XCTAssertNil(brand("Magic Keyboard"))
         XCTAssertNil(brand("AirPods Pro"))
@@ -40,6 +42,7 @@ final class HeadsetDetectionTests: XCTestCase {
         let known = Set(HeadsetBrandDetector.knownServiceUUIDs)
         XCTAssertTrue(known.isSuperset(of: HeadsetBrandDetector.sonyServiceUUIDs))
         XCTAssertTrue(known.isSuperset(of: OPPOProtocol.vendorServiceUUIDs))
+        XCTAssertTrue(known.contains(NothingProtocol.serviceUUID))
         XCTAssertFalse(known.contains(OPPOProtocol.serialPortServiceUUID))
         XCTAssertEqual(SonyServiceUUID.mdrV2, HeadsetBrandDetector.sonyServiceUUIDs[0])
         XCTAssertEqual(SonyServiceUUID.mdrV1, HeadsetBrandDetector.sonyServiceUUIDs[1])

@@ -34,7 +34,7 @@ let package = Package(
             // Everything about headsets that doesn't need AppKit, SwiftUI,
             // Combine or IOBluetooth: the brand-neutral model and drivers
             // (Brands/Common), each brand's protocol core (Brands/Sony,
-            // Brands/OPPO, …), and the scene logic and scene automation built
+            // Brands/OPPO, Brands/Nothing, …), and the scene logic and scene automation built
             // on them. The path is the whole app folder so those can live
             // next to their app code; only `sources` is built, the rest is
             // built by the app target. Add new top-level items to `exclude`,
@@ -56,7 +56,7 @@ let package = Package(
             path: "Tests/OpenSoundLinkTests"
         ),
         .testTarget(
-            // OPPO / OnePlus / realme and brand-neutral tests.
+            // OPPO / OnePlus / realme, Nothing / CMF and brand-neutral tests.
             name: "HeadsetCoreTests",
             dependencies: ["HeadsetCore"],
             path: "Tests/HeadsetCoreTests"

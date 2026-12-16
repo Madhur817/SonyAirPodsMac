@@ -2,11 +2,12 @@
 
 OpenSoundLink speaks only Sony's MDR protocol today. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 1):** research done; a brand-neutral headset model (`OpenSoundLink/Brands/Common/`) and a tested protocol core for OPPO, OnePlus and realme earbuds (`OpenSoundLink/Brands/OPPO/`) are in the tree. They compile into the app but nothing calls them yet, and `swift test` runs them as the `HeadsetCore` target. None of this has been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)).
+**Status (phase 1):** research done; a brand-neutral headset model (`OpenSoundLink/Brands/Common/`) and tested protocol cores for OPPO, OnePlus and realme earbuds (`OpenSoundLink/Brands/OPPO/`) and for Nothing and CMF (`OpenSoundLink/Brands/Nothing/`) are in the tree. They compile into the app but nothing calls them yet, and `swift test` runs them as the `HeadsetCore` target. None of this has been tried on real earbuds yet (see [What needs real earbuds](#what-needs-real-earbuds)).
 
 | Phase | What | State |
 |---|---|---|
 | 1 | Research, this design, the OPPO / OnePlus / realme core with tests | done |
+| 1b | The Nothing / CMF core with tests ([section 1b](#1b-research-nothing-and-cmf)) | done |
 | 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO driver | next |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
@@ -87,6 +88,95 @@ Gestures (`0108` / `0401`), game mode and other switches (`010D` / `0403`), cust
 
 ---
 
+## 1b. Research: Nothing and CMF
+
+Nothing's earbuds and headphones and those of its CMF sub-brand share one protocol, the one the Nothing X app speaks. The phase 1 core is in `OpenSoundLink/Brands/Nothing/`, tested like the OPPO core and not wired into the app yet.
+
+### Sources
+
+All checked on 2026-12-16 from GitHub (Codeberg was not reachable from the research machine).
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [Gadgetbridge](https://github.com/Freeyourgadget/Gadgetbridge) `service/devices/nothing/`, `devices/nothing/` (GitHub mirror, snapshot of 2024-12-22) | AGPL-3.0, documentation only | Framing with the control word, CRC, reply rule, battery, noise-control values for Ear (1), Ear (2), Ear (stick) and CMF Buds Pro 2, their Bluetooth names, and a quoted ack frame |
+| [BudsLink](https://github.com/maniacx/BudsLink) `src/lib/devices/nothingBuds/` | GPL-3.0 | Command table, the 0xC01C model id, and a config per model (22 of them): noise-control values, EQ ids, which models use CMF listening modes |
+| [EarA](https://github.com/oneydef/EarA-linux) `eara/protocol.py`, `eara/models.py`, `LINEUP.md`, `tests/` | GPL-3.0 | A parser, a model table, an Ear (a) used end to end, captured Ear (a) writes, a captured CMF Buds Pro 2 reply, and CMF Buds 2 and Ear (3) reports |
+| [something-x](https://github.com/SoaOaoS/something-x) `nothing_app/protocol.py` | MIT | Activation (0xC001 → 0xF001), earphone (wear) status 0xC00A and its bits from the vendor app, CMF listening modes; used on an Ear (2) |
+| [nada](https://github.com/chukfinley/nada) `docs/PROTOCOL.md`, `protocol/` | MIT | The vendor app's frame constants (`MASK_RSP_CODE`, `MASK_CRC`, …), a command table, and noise-control reports measured on a CMF Buds 2 Plus |
+| [ear (web)](https://github.com/radiance-project/ear-web) `res/js/` | AGPL-3.0, documentation only | The most-used open client: per-model EQ and listening-mode buttons, noise-control values, report aliases |
+
+No code was copied. The core is our own Swift written from these byte layouts. Each layout has a unit test, and the captured frames are test vectors.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM**, service `AEAC4A03-DFF5-498F-843A-34487CF133EB`. Every source uses this UUID for every model, CMF ones included: Gadgetbridge, BudsLink, EarA, nada and ear (web) open it by UUID. EarA and something-x mention channel 15, or 16 on newer CMF models. The channel number comes from SDP, which IOBluetooth looks up from the UUID.
+- No other service carries the protocol: plain SPP is never tried, and the session doesn't need the OPPO core's silent-link fallback.
+- Brand detection: the UUID first, then the name. A name counts if it starts with "Nothing Ear", "Nothing Headphone", "CMF Buds", "CMF Headphone" or "CMF Neckband", or is a whole "Ear (…)" name like "Ear (2)" and "Ear (stick)". The bare SPP UUID is never evidence.
+
+### Framing
+
+```
+55 <control u16 LE> <command u16 LE> <length u16 LE> <fsn> <payload> [<crc u16 LE>]
+```
+
+- CRC-16/MODBUS (reflected poly 0x8005, init 0xFFFF; some sources call it ARC or "ANSI") over every byte from `55` to the end of the payload, present when control bit `0x20` is set. The core's encoder reproduces EarA's two captured Ear (a) writes byte for byte (`55 60 01 0F F0 03 00 CB 01 07 00 C5 AF`).
+- Control: we send `0x0160` (bytes `60 01`): CRC `0x20`, `0x40`, device type 1 (TWS headset) in `0x0F00`. That's what the vendor app, ear (web), BudsLink, EarA, nada and something-x send. In a reply, the low 5 bits are a response code (0 = accepted); the session treats any other value as a refusal.
+- Command: requests are `C0xx` (read) and `F0xx` (write). The reply carries the same command with bit 15 cleared (`C007` → `4007`, `F00F` → `700F`) and echoes the FSN. Pushes from the buds keep bit 15 (`E001`, `E002`, `E003`).
+- FSN: 1…250, then 1 again. No escaping and no ACK layer. The open clients keep one request in flight, and so does the session, with a 1 s reply timeout and 2 retries.
+- Quirk: CMF Buds Pro 2 firmware can checksum only a reply's payload (EarA has a captured battery reply that does). The parser accepts that on replies only. Any other bad CRC drops the frame and resyncs one byte later.
+
+### Commands the core uses
+
+| Function | Request | Reply / push | Sources |
+|---|---|---|---|
+| Protocol version | `C001` | `4001` ASCII, e.g. "4.0" | B S N |
+| Activation | `F001`, sent only after `4001` arrives | `7001` | B S |
+| Model id | `C01C` | `401C <id u16 LE>`: `55 B1` = B155 | B N |
+| Battery | `C007` | `4007` / push `E001`: `<count> (<part> <raw>)…`; part 2 left, 3 right, 4 case, 6 single (headphones); level `raw & 7F`, charging `raw & 80` | all |
+| Wear status | `C00A` | `400A <count> (<part> <status>)…`; status bit 2 = in an ear (bit 0 in the case, bit 7 connected). Push `E002` carries stale data for the other bud, so it only triggers a re-read | S N; push G S |
+| Noise control get | `C01E` | `401E` / push `E003`: `(<group> <value> 00)…`; group 01 = mode in effect, group 02 = the ANC level it returns to | all; measured by N |
+| Noise control set | `F00F 01 <mode> 00` | `700F` | all; captured by E |
+| Mode values | High `01`, Mid `02`, Low `03`, Adaptive `04`, Off `05`, Transparency `07`; a report may also say `00` for Off and `FE` for Transparency (W) | | all |
+| EQ preset | `C01F` / `F010 <id> 00` | `401F <id>` | B W (get also E S N) |
+| CMF listening mode | `C050` / `F01D <id> 00` | `4050 <id>` | B S W |
+| Firmware | `C042` | `4042` ASCII | B E S N W |
+
+Init order: protocol version → activation (only if the version was answered) → model id → queued user changes → battery, noise mode, EQ preset, wear status, firmware. After that the buds push battery and noise changes. The session re-reads the battery every 5 minutes to keep the channel from idling, and reads the mode back after every write, because an acknowledged write proves nothing: nada found the firmware acknowledges writes it then ignores. No source names a settle delay; the live timing waits 300 ms after the channel opens, like the Sony and OPPO sessions.
+
+Plain "Noise cancelling" (the pill and the ⌥⌘A cycle) has no byte of its own: the session sends the level the buds last reported in group 02 when the model has it, else the model's first level. Nothing's Adaptive (`04`) is an ANC strength the buds pick, so it maps to `noiseCancelling` at level `.automatic`, not to the `.adaptive` mode, which means switching between ANC and transparency.
+
+### Model differences
+
+The buds don't describe their modes, and models differ: Ear (1) has only High and Light, Ear (stick) and Ear (open) have no noise cancelling, and CMF models carry their presets as "listening modes" on another command with other ids. So noise control and EQ come from a table (`NothingModelCatalog`), keyed by the model id from `C01C`. When the buds don't answer `C01C`, the Bluetooth name is used instead. An id the table doesn't know means an unknown model even when the name matches one: three different model ids all ship as "CMF Buds Pro 2". An unknown model still gets battery, wear status and firmware, but no noise or EQ controls.
+
+| Model | Ids | Bluetooth name | Noise control | EQ | Evidence |
+|---|---|---|---|---|---|
+| Nothing Ear (1) | B181 | Nothing ear (1) | High, Light, Transparency, Off | Nothing presets | Gadgetbridge (High/Light/Off/Transparency), BudsLink, EarA (no Adaptive), ear (web) |
+| Nothing Ear (2) | B155 | Ear (2) | High, Mid, Low, Adaptive, Transparency, Off | Nothing presets | Used on hardware with something-x (High, Off, Transparency, activation); Gadgetbridge, BudsLink, ear (web) |
+| Nothing Ear (stick) | B157 | Ear (stick) | none | Nothing presets | Gadgetbridge and EarA: no ANC |
+| Nothing Ear (a) | B162, B183 | Nothing Ear (a) | full | Nothing presets | EarA's end-to-end device, with captured writes; BudsLink (both ids), ear (web) |
+| Nothing Ear (open) | B174 | Nothing Ear (open) | none; no wear sensor | Nothing presets | BudsLink, EarA, ear (web) (no in-ear read) |
+| Nothing Ear (3) | B173 | Nothing Ear (3) | full | Nothing presets | EarA's captures from an owner; BudsLink, ear (web) |
+| CMF Buds Pro 2 | B172, B187 | CMF Buds Pro 2 | full | listening modes | Gadgetbridge (name, light ANC and transparency), BudsLink (both ids), EarA (captured reply), something-x, ear (web) |
+
+Nothing presets (`F010`): Balanced `00`, Voice `01`, More Treble `02`, More Bass `03`. Sources disagree here: ear (web)'s code and BudsLink use Voice `01` and More Bass `03`, while EarA, something-x and nada use More Bass `01` and Voice `03`. Those three agree with a comment in ear (web) that its own code contradicts. The core follows the code, which sends and reads these ids in working clients, and the first thing to check on real earbuds is which is right. CMF listening modes (`F01D`): Dirac Opteo `00`, Rock `01`, Electronic `02`, Pop `03`, Enhance Vocals `04`, Classical `05`, the same in BudsLink, something-x and ear (web). The Custom (`05` / `06`) and Advanced (`06`) slots are left out of the list; when the buds report them, the UI shows "Custom".
+
+**Phase 2 candidates** (same protocol, but each layout rests on one source or the sources disagree):
+
+- Nothing Ear (2024, B171): BudsLink and ear (web) list the full table, but nobody reports trying it.
+- CMF Buds 2 Plus (B184): nada measured High and Transparency, but sources disagree on its EQ command (nada `F010`, BudsLink and ear (web) `F01D`).
+- CMF Buds 2 (B179 / B197): EarA confirmed High, Off and Transparency. CMF Buds (B168), Buds 2a (B185) and Buds Neo (B193): BudsLink gives a single ANC value `04`, which is Adaptive elsewhere.
+- CMF Buds Pro (B163, named "Buds Pro"), Ear (3a) (B190), CMF Neckband Pro (B164), Ear (3) B201, CMF Buds Pro 2 B195, CMF Clip Pro (B189).
+- Headphones: Nothing Headphone (1) (B170), (1) Pro (B192), (a) (B186 / B198), CMF Headphone Pro (B175). They report one battery (part 6), which the core already parses into `single`.
+
+### Not in phase 1
+
+In-ear detection on/off (`C00E` / `F004 01 01 <on>`), gestures (`C018` / `F003`), find my earbuds (`F002`), low-latency mode (`C041` / `F040`), personalised ANC (`C020` / `F011`), bass enhance (`C04E` / `F051`), spatial audio (`C04F` / `F052`), custom and advanced EQ (`C044` / `F041`, `C04C`–`C04D` / `F04F`–`F050`), dual connection (`C027`, `C028`), ear-tip fit test (`F014`, push `E00D`), the case LEDs of Ear (1), setting the clock (`F00A`), and the serial number (`C006`) with the SKU table that EarA and something-x use to identify a model when `C01C` isn't answered. All are documented in the sources above and can be added the same way: a payload, a decoder, a test and a session intent.
+
+`HeadsetDriver.swift` gained only the `.nothing` brand case and its detection rule. No new capability fields were needed.
+
+---
+
 ## 2. Research: the other brands
 
 Survey of open-source work, checked by cloning each project and reading its licence file. Gadgetbridge findings come from the 2024-12 GitHub mirror.
@@ -94,7 +184,7 @@ Survey of open-source work, checked by cloning each project and reading its lice
 | Brand | Best open source (licence) | Transport | Framing | Documented features | macOS |
 |---|---|---|---|---|---|
 | **Samsung Galaxy Buds** | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
-| **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (~25 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 seq payload [crc16]`; CRC-16/MODBUS when control bit `0x20` is set | Battery, ANC / transparency, in-ear, EQ | IOBluetooth. Easy |
+| **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (22 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0); ear (web) (AGPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 fsn payload [crc16]`, all LE; CRC-16/MODBUS when control bit `0x20` is set (verified: [section 1b](#1b-research-nothing-and-cmf)) | Battery, ANC levels / adaptive / transparency, in-ear, EQ | IOBluetooth. Easy; core done |
 | **Anker Soundcore** | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8` | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
 | **Huawei / Honor FreeBuds** | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
 | **Xiaomi / Redmi Buds** | Gadgetbridge (Redmi Buds 5 Pro); BudsLink; redmi-buds-linux, MibudsControllerforLinux (MIT) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [00] seq payload EF`; **a challenge-response authentication with a custom cipher comes first** | Battery, ANC modes and strength, EQ | IOBluetooth. Medium (re-implement the auth from GPL/MIT sources) |
@@ -110,7 +200,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 ### Brand order
 
 1. OPPO / OnePlus / realme: core done (phase 1).
-2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models.
+2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models. Nothing / CMF: core done (phase 1b).
 3. Samsung Galaxy Buds and Bose: RFCOMM, well documented; Bose is already proven on macOS.
 4. Huawei / Honor, Sennheiser (GAIA), Xiaomi / Redmi (authentication).
 5. JBL: needs the BLE transport.
@@ -179,7 +269,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
 3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
 
-Plain SPP is never evidence on its own. Phase 1 covers Sony and the OPPO family; each new driver adds its rule and a test.
+Plain SPP is never evidence on its own. Phase 1 covers Sony, the OPPO family and Nothing / CMF; each new driver adds its rule and a test.
 
 ### File layout
 
@@ -188,8 +278,10 @@ OpenSoundLink/Brands/
 ├── Common/   HeadsetDriver.swift (snapshot, capabilities, driver/transport/scheduler protocols, detection)
 ├── OPPO/     OPPOProtocol.swift (UUIDs, framing, parser), OPPOCommands.swift (payloads, decoders),
 │             OPPOModels.swift (per-model bits), OPPODeviceSession.swift (the driver)
+├── Nothing/  NothingProtocol.swift (UUID, framing, CRC, parser), NothingCommands.swift (payloads, decoders),
+│             NothingModels.swift (per-model modes and presets), NothingDeviceSession.swift (the driver)
 └── Sony/     (phase 2: today's Bluetooth/Sony*.swift, minus the IOBluetooth adapter)
-Tests/HeadsetCoreTests/   OPPO payload, model and session tests, FakeOPPOBuds
+Tests/HeadsetCoreTests/   OPPO and Nothing payload, model and session tests, FakeOPPOBuds, FakeNothingBuds
 ```
 
 `Brands/` is the `HeadsetCore` SwiftPM target, Foundation-only, and is excluded from `SonyMDRCore`. Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset` and `OPPO` prefixes.
@@ -233,3 +325,17 @@ The OPPO core is tested against a simulated pair built from the documented frame
 - EQ preset ids per model, and the `0x0504` change report.
 - That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
 - Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
+
+### Nothing and CMF
+
+The Nothing core is tested the same way, against simulated buds built from the documented frames. To confirm on hardware:
+
+- **The EQ ids for Voice and More Bass** (`01` and `03`) on any Nothing Ear model: the sources disagree (section 1b). Pick each preset in Nothing X and read `C01F` back.
+- The connect path on macOS: that IOBluetooth opens `AEAC4A03…` on every model in the table, including CMF models, which use another RFCOMM channel.
+- The handshake: whether `C001` / `F001` is answered, and needed, on Ear (1) and Ear (stick); and that every model answers `C01C`. A model that doesn't falls back to its Bluetooth name.
+- Noise-control writes and read-back for each level on Ear (2), Ear (3) and CMF Buds Pro 2. Only High, Off and Transparency have been seen on hardware (Ear (2), CMF Buds 2 Plus); Mid, Low and Adaptive come from the clients' tables. Also that Ear (1) refuses or ignores the values it lacks.
+- Wear status from `C00A` and the `E002` push, which only something-x reads, and that Ear (open) sends neither.
+- The case battery: Nothing reports the case only while its lid is open (EarA), so the core keeps the last value. Check that a closed lid doesn't send a misleading level.
+- CMF listening modes and the payload-only CRC on CMF Buds Pro 2.
+- Multipoint: that the Mac can keep the control channel while a phone with Nothing X is also connected.
+
