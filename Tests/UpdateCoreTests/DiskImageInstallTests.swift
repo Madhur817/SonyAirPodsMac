@@ -6,6 +6,9 @@
 //  disk image: mount read-only and hidden, copy the app out with ditto,
 //  check its bundle ID, version and code signature, detach.
 //
+//  The zip test does the same for the zip (the updater's fallback) when
+//  OSL_TEST_ZIP names one.
+//
 //  The full test runs only when OSL_TEST_DMG names a disk image, as in CI
 //  right after packaging/dmg/make_dmg.sh builds one:
 //
@@ -58,19 +61,7 @@ final class DiskImageInstallTests: XCTestCase {
                                                mountParent: work) { logged.append($0) }
         print("DiskImageInstallTests: extracted \(app.path)")
 
-        // The copy is a real app outside the image…
-        XCTAssertEqual(app.lastPathComponent, "\(appName).app")
-        XCTAssertTrue(app.path.hasPrefix(work.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/MacOS/\(appName)").path))
-        // …that passes the updater's checks.
-        let info = try UpdatePackage.infoDictionary(ofAppAt: app)
-        XCTAssertEqual(info["CFBundleIdentifier"] as? String, bundleID)
-        XCTAssertEqual(info["CFBundleShortVersionString"] as? String, version)
-        XCTAssertEqual(try UpdateCheck.validateDownloadedApp(info: info, bundleIdentifier: bundleID, currentVersion: "0.0.1"),
-                       SemanticVersion(version))
-        XCTAssertThrowsError(try UpdateCheck.validateDownloadedApp(info: info, bundleIdentifier: bundleID,
-                                                                   currentVersion: version))
-        XCTAssertNil(UpdatePackage.codeSignatureProblem(of: app))
+        try assertInstallable(app, appName: appName, bundleID: bundleID, version: version, under: work)
 
         // Nothing is left mounted, and the mount folder is gone.
         XCTAssertEqual(logged, [], "detach needed -force or failed")
@@ -78,13 +69,7 @@ final class DiskImageInstallTests: XCTestCase {
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: work.path)
         XCTAssertEqual(leftovers, ["Extracted"], "the mount point should be removed")
 
-        // A tampered copy fails the signature check (Info.plist is sealed by it).
-        let infoPlist = app.appendingPathComponent("Contents/Info.plist")
-        let handle = try FileHandle(forWritingTo: infoPlist)
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data("\n".utf8))
-        try handle.close()
-        XCTAssertNotNil(UpdatePackage.codeSignatureProblem(of: app))
+        try assertTamperingIsCaught(app)
         print("DiskImageInstallTests: mounted, copied, verified and detached \(source.lastPathComponent) (\(bundleID) \(version))")
     }
 
@@ -114,6 +99,54 @@ final class DiskImageInstallTests: XCTestCase {
         let result = try UpdatePackage.run("/bin/sleep", ["30"], timeout: 1)
         XCTAssertTrue(result.timedOut)
         XCTAssertLessThan(Date().timeIntervalSince(start), 15)
+    }
+
+    func testInstallsFromTheBuiltZip() throws {
+        guard let path = environment["OSL_TEST_ZIP"], !path.isEmpty else {
+            throw XCTSkip("Set OSL_TEST_ZIP to the zip of the app (ditto -c -k --keepParent) to run this test")
+        }
+        let appName = environment["OSL_TEST_APP_NAME"] ?? "OpenSoundLink"
+        let bundleID = try XCTUnwrap(environment["OSL_TEST_BUNDLE_ID"], "OSL_TEST_BUNDLE_ID must name the app's bundle ID")
+        let version = try XCTUnwrap(environment["OSL_TEST_VERSION"], "OSL_TEST_VERSION must name the app's version")
+
+        let work = scratch.appendingPathComponent("Work", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let app = try UpdatePackage.extractApp(fromZip: URL(fileURLWithPath: path), appName: appName,
+                                               into: work.appendingPathComponent("Extracted", isDirectory: true))
+        print("DiskImageInstallTests: unzipped \(app.path)")
+        try assertInstallable(app, appName: appName, bundleID: bundleID, version: version, under: work)
+        try assertTamperingIsCaught(app)
+        print("DiskImageInstallTests: unzipped and verified \(URL(fileURLWithPath: path).lastPathComponent) (\(bundleID) \(version))")
+    }
+
+    /// The updater's checks on an extracted app: a real app under `work` with
+    /// the expected bundle ID and version, newer than 0.0.1 but not than
+    /// itself, and an intact code signature (the strict SecStaticCode check).
+    private func assertInstallable(_ app: URL, appName: String, bundleID: String, version: String,
+                                   under work: URL) throws {
+        // A real app outside the package…
+        XCTAssertEqual(app.lastPathComponent, "\(appName).app")
+        XCTAssertTrue(app.path.hasPrefix(work.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/MacOS/\(appName)").path))
+        // …that passes the updater's checks.
+        let info = try UpdatePackage.infoDictionary(ofAppAt: app)
+        XCTAssertEqual(info["CFBundleIdentifier"] as? String, bundleID)
+        XCTAssertEqual(info["CFBundleShortVersionString"] as? String, version)
+        XCTAssertEqual(try UpdateCheck.validateDownloadedApp(info: info, bundleIdentifier: bundleID, currentVersion: "0.0.1"),
+                       SemanticVersion(version))
+        XCTAssertThrowsError(try UpdateCheck.validateDownloadedApp(info: info, bundleIdentifier: bundleID,
+                                                                   currentVersion: version))
+        XCTAssertNil(UpdatePackage.codeSignatureProblem(of: app))
+    }
+
+    /// Changing the sealed Info.plist breaks the signature check.
+    private func assertTamperingIsCaught(_ app: URL) throws {
+        let infoPlist = app.appendingPathComponent("Contents/Info.plist")
+        let handle = try FileHandle(forWritingTo: infoPlist)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("\n".utf8))
+        try handle.close()
+        XCTAssertNotNil(UpdatePackage.codeSignatureProblem(of: app))
     }
 
     private func assertNotAttached(_ diskImage: URL, file: StaticString = #filePath, line: UInt = #line) throws {

@@ -51,7 +51,7 @@ OpenSoundLink/
 └── Utilities/    AudioRoutingMonitor.swift, HotkeyManager.swift, DiagnosticLog.swift, AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, snapshot, scene and automation tests against FakeSonyHeadset (shared by Xcode target and SwiftPM)
 Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose and Samsung drivers, brand detection, scenes on other brands
-Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs UpdatePackage on a real dmg when OSL_TEST_DMG is set
+Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs UpdatePackage on a real dmg and zip when OSL_TEST_DMG / OSL_TEST_ZIP are set
 packaging/dmg/              make_dmg.sh (builds and checks the disk image with dmgbuild), dmg_settings.py (window layout),
                             check_dmg_layout.py, make_background.py (draws background.png and @2x)
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; build.yml lints it)

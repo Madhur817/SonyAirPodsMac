@@ -96,7 +96,7 @@ OpenSoundLink/
                   AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
 Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose and Samsung drivers, brand detection, scenes on other brands
-Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs on a real dmg (OSL_TEST_DMG)
+Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs on a real dmg and zip (OSL_TEST_DMG, OSL_TEST_ZIP)
 packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbuild); make_background.py draws its window's background
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
