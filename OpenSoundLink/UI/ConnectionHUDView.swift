@@ -12,6 +12,16 @@ import SwiftUI
 enum HUDReason: Equatable {
     case connected
     case modeChanged
+    /// The scene shortcut applied this scene.
+    case sceneApplied(String)
+
+    var title: String {
+        switch self {
+        case .connected: return "Connected"
+        case .modeChanged: return "Sound Mode"
+        case .sceneApplied: return "Scene"
+        }
+    }
 }
 
 struct ConnectionHUDView: View {
@@ -33,14 +43,19 @@ struct ConnectionHUDView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(reason == .connected ? "Connected" : "Sound Mode")
+                Text(reason.title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text(state.deviceName.isEmpty ? "Sony Headphones" : state.deviceName)
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if state.soundControl != .none {
+                if case .sceneApplied(let name) = reason {
+                    Label(name, systemImage: "theatermasks")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(Color.accentColor)
+                } else if state.soundControl != .none {
                 HStack(spacing: 5) {
                     Image(systemName: state.soundMode.symbolName)
                         .font(.system(size: 11, weight: .semibold))
@@ -86,8 +101,12 @@ struct ConnectionHUDView: View {
     }
 
     private var accessibilityText: String {
-        var parts = [state.deviceName, reason == .connected ? "connected" : "sound mode changed",
-                     state.soundMode.displayName]
+        var parts: [String]
+        switch reason {
+        case .connected: parts = [state.deviceName, "connected", state.soundMode.displayName]
+        case .modeChanged: parts = [state.deviceName, "sound mode changed", state.soundMode.displayName]
+        case .sceneApplied(let name): parts = [state.deviceName, "scene \(name) applied"]
+        }
         if state.deviceForm == .earbuds {
             for (name, reading) in [("left", state.leftBattery), ("right", state.rightBattery),
                                     ("case", state.caseBattery)] {

@@ -3,8 +3,9 @@
 //  OpenSoundLink
 //
 //  Scenes: the headset's sound settings saved under a name and applied in
-//  one click (also from the menu bar popover). What a scene saves and sends
-//  is decided in SoundScene.swift.
+//  one click (also from the menu bar popover), and the rules that apply them
+//  automatically (SceneRulesSection). What a scene saves and sends is
+//  decided in SoundScene.swift.
 //
 
 import SwiftUI
@@ -14,6 +15,7 @@ struct ScenesPage: View {
     @ObservedObject var scenes: SceneStore
     let manager: SonyBluetoothManager
 
+    @EnvironmentObject private var automation: AutomationController
     @State private var sheet: SceneSheet?
     @State private var sceneToDelete: SoundScene?
 
@@ -44,6 +46,7 @@ struct ScenesPage: View {
                     row(for: scene)
                 }
             }
+            SceneRulesSection(automation: automation, scenes: scenes, state: state)
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
