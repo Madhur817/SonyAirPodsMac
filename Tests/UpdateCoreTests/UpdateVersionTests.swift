@@ -630,6 +630,21 @@ final class ReleaseNotesTests: XCTestCase {
                        "• Bump actions")
     }
 
+    func testSkipsTheInstallSection() {
+        // The release workflow appends install steps after the generated notes.
+        let body = """
+            ## What's Changed
+            * Faster reconnect by @someone in https://github.com/example/OpenSoundLink/pull/14
+
+            **Full Changelog**: https://github.com/example/OpenSoundLink/compare/v1.1.0...v1.2.0
+
+            ## Install
+
+            **Download `OpenSoundLink-1.2.0.dmg`**, open it and drag OpenSoundLink onto Applications.
+            """
+        XCTAssertEqual(ReleaseNotes.plainSummary(body), "What's Changed\n• Faster reconnect")
+    }
+
     func testKeepsHandWrittenNotesReadable() {
         let body = """
             <!-- Release notes template -->

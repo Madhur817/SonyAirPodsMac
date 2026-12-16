@@ -24,9 +24,13 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 ## Install
 
-Download `OpenSoundLink-<version>.zip` from the [latest release](https://github.com/MadhurKalia/OpenSoundLink/releases/latest), unzip it and move `OpenSoundLink.app` to Applications before you open it: opened from Downloads, it can't update itself.
+1. Download `OpenSoundLink-<version>.dmg` from the [latest release](https://github.com/MadhurKalia/OpenSoundLink/releases/latest) and open it.
+2. Drag **OpenSoundLink** onto the **Applications** shortcut next to it, then eject the disk image.
+3. Open OpenSoundLink from Applications. The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**. macOS then asks for Bluetooth access.
 
-The app is ad-hoc signed, not notarized, so macOS blocks the first launch: allow it under **System Settings → Privacy & Security → Open Anyway**. macOS then asks for Bluetooth access.
+If you open the app from the disk image or Downloads instead, it offers to move itself to Applications (and relaunch from there), since only from there can it update itself. Tick **Don't ask again** to keep it where it is.
+
+Each release also has `OpenSoundLink-<version>.zip`: the same app, which the in-app updater downloads (copies from 1.0.0 on look for it). Unzip it and move the app to Applications if you prefer that. Every download has a `.sha256` next to it.
 
 There's no Homebrew cask yet. For the newest unreleased build, open the latest successful run of [Build macOS app](https://github.com/MadhurKalia/OpenSoundLink/actions/workflows/build.yml) and download `OpenSoundLink-app` (you need to be signed in to GitHub), or build it yourself (below).
 
