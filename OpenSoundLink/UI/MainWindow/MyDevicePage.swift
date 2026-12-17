@@ -24,7 +24,7 @@ struct MyDevicePage: View {
             if state.isDeviceConnected {
                 if !state.isSony { otherBrandSections }
                 if state.soundControl != .none { soundModeSection }
-                if state.status.playbackState != nil || state.status.volume != nil {
+                if state.nowPlaying != nil || state.playbackVolume != nil {
                     NowPlayingSection(state: state, manager: manager)
                 }
                 if hasSoundSettings { soundSection }
@@ -223,71 +223,25 @@ private struct NowPlayingSection: View {
     @ObservedObject var state: HeadsetState
     let manager: HeadsetController
 
-    @State private var draftVolume: Double = 0
-    @State private var isDragging = false
-
     var body: some View {
         Section("Now Playing") {
-            if let playback = state.status.playbackState {
-                HStack(spacing: 18) {
+            if let playback = state.nowPlaying {
+                HStack {
                     Spacer()
-                    transportButton("backward.fill", label: "Previous Track") {
-                        manager.sendPlaybackControl(.previousTrack)
-                    }
-                    transportButton(playback == .playing ? "pause.fill" : "play.fill",
-                                    label: playback == .playing ? "Pause" : "Play", large: true) {
-                        manager.sendPlaybackControl(playback == .playing ? .pause : .play)
-                    }
-                    transportButton("forward.fill", label: "Next Track") {
-                        manager.sendPlaybackControl(.nextTrack)
-                    }
+                    PlaybackTransportButtons(isPlaying: playback.isPlaying) { manager.sendMediaKey($0) }
                     Spacer()
                 }
                 .padding(.vertical, 2)
             }
-            if let volume = state.status.volume {
+            if let volume = state.playbackVolume {
                 LabeledContent {
-                    HStack(spacing: 8) {
-                        Image(systemName: "speaker.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Slider(value: $draftVolume, in: range, step: 1, onEditingChanged: { editing in
-                            isDragging = editing
-                            if !editing { manager.setVolume(Int(draftVolume.rounded())) }
-                        })
-                        .accessibilityLabel("Headphone volume")
-                        Image(systemName: "speaker.wave.3.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: 300)
+                    HeadsetVolumeSlider(level: volume) { manager.setVolume($0) }
+                        .frame(maxWidth: 300)
                 } label: {
                     Text("Volume")
                 }
-                .onAppear { draftVolume = Double(volume) }
-                .onChange(of: volume) { value in
-                    if !isDragging { draftVolume = Double(value) }
-                }
             }
         }
-    }
-
-    private var range: ClosedRange<Double> {
-        Double(SonyCommand.playbackVolumeRange.lowerBound)...Double(SonyCommand.playbackVolumeRange.upperBound)
-    }
-
-    private func transportButton(_ symbol: String, label: String, large: Bool = false,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: large ? 20 : 15, weight: .semibold))
-                .frame(width: large ? 36 : 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(label)
     }
 }
 

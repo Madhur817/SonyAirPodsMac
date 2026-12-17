@@ -102,6 +102,74 @@ struct SoundModePill: View {
     }
 }
 
+// MARK: - Now Playing
+
+/// Previous, play/pause and next, sent to the playing device through the
+/// headset. Used by My Device and, smaller, by the popover.
+struct PlaybackTransportButtons: View {
+    let isPlaying: Bool
+    var compact = false
+    let onControl: (HeadsetPlaybackControl) -> Void
+
+    var body: some View {
+        HStack(spacing: compact ? 6 : 18) {
+            button("backward.fill", label: "Previous Track") { onControl(.previous) }
+            button(isPlaying ? "pause.fill" : "play.fill", label: isPlaying ? "Pause" : "Play", large: true) {
+                onControl(isPlaying ? .pause : .play)
+            }
+            button("forward.fill", label: "Next Track") { onControl(.next) }
+        }
+    }
+
+    private func button(_ symbol: String, label: String, large: Bool = false,
+                        action: @escaping () -> Void) -> some View {
+        let size: CGFloat = compact ? (large ? 16 : 12) : (large ? 20 : 15)
+        let width: CGFloat = compact ? (large ? 26 : 22) : (large ? 36 : 28)
+        return Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .frame(width: width, height: compact ? 22 : 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The headset's volume between two speaker symbols. The value is sent when
+/// the drag ends; while dragging, the slider keeps its own value.
+struct HeadsetVolumeSlider: View {
+    let level: HeadsetLevel
+    let onSet: (Int) -> Void
+
+    @State private var draft: Double = 0
+    @State private var isDragging = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Slider(value: $draft, in: Double(level.range.lowerBound)...Double(level.range.upperBound), step: 1,
+                   onEditingChanged: { editing in
+                       isDragging = editing
+                       if !editing { onSet(Int(draft.rounded())) }
+                   })
+            .accessibilityLabel("Headphone volume")
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .onAppear { draft = Double(level.value) }
+        .onChange(of: level.value) { value in
+            if !isDragging { draft = Double(value) }
+        }
+    }
+}
+
 // MARK: - Device and sidebar icons
 
 /// A small, static picture of the device: its symbol on a grey disc, like a

@@ -57,6 +57,18 @@ jobs:
             echo "::warning::Swift compiler warnings found (listed above)"
           fi
 
+      - name: Draw the menu bar popover
+        run: |
+          # The popover for a few made-up headsets, light and dark, from the
+          # app's own sources (Tools/PopoverPreview), to look at in the artifact.
+          Tools/PopoverPreview/render.sh popover-preview
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: popover-preview
+          path: popover-preview/*.png
+          retention-days: 30
+
       - name: Package
         run: |
           set -euo pipefail

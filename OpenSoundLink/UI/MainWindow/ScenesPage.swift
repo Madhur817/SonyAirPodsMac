@@ -80,6 +80,7 @@ struct ScenesPage: View {
         let connected = state.isDeviceConnected
         let headset = state.sceneHeadset
         return SceneRow(scene: scene,
+                        summary: scene.summary(on: connected ? headset : nil),
                         isActive: connected && headset.isActive(scene),
                         unavailable: connected ? headset.unavailableSummary(of: scene) : nil,
                         canApply: connected && headset.canApply(scene),
@@ -107,6 +108,8 @@ struct ScenesPage: View {
 
 private struct SceneRow: View {
     let scene: SoundScene
+    /// What the scene sets, with the connected headset's EQ preset names.
+    let summary: String
     let isActive: Bool
     /// What these headphones lack, or nil.
     let unavailable: String?
@@ -127,7 +130,7 @@ private struct SceneRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(scene.name)
                     .lineLimit(1)
-                Text(scene.summary)
+                Text(summary)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -143,7 +146,7 @@ private struct SceneRow: View {
             Spacer(minLength: 8)
             Button("Apply", action: onApply)
                 .disabled(!canApply)
-                .help(canApply ? scene.summary : "Nothing in this scene applies to these headphones")
+                .help(canApply ? summary : "Nothing in this scene applies to these headphones")
                 .accessibilityLabel("Apply \(scene.name)")
             Menu {
                 Button("Update from Current Settings", action: onUpdate)

@@ -207,6 +207,27 @@ final class HeadsetState: ObservableObject {
         return reading.level.map { "\($0) dB" } ?? reading.unavailableReason
     }
 
+    /// Media keys and volume, when the headset reports playback state (nil
+    /// otherwise, so the Now Playing controls are hidden). Sony: from its
+    /// status (an unknown state still shows the keys, as before); other
+    /// brands: from their snapshot, only once the driver reports playback.
+    var nowPlaying: NowPlayingInfo? {
+        if isSony {
+            guard let playback = status.playbackState else { return nil }
+            return NowPlayingInfo(isPlaying: playback == .playing,
+                                  volume: status.volume.map { HeadsetLevel(value: $0, range: SonyCommand.playbackVolumeRange) })
+        }
+        guard let playback = snapshot.playback, !snapshot.playbackControls.isEmpty else { return nil }
+        return NowPlayingInfo(isPlaying: playback == .playing, volume: snapshot.volume)
+    }
+
+    /// The volume, for My Device, which shows it even without playback
+    /// state on Sony (as before). Other brands: only with playback.
+    var playbackVolume: HeadsetLevel? {
+        if isSony { return status.volume.map { HeadsetLevel(value: $0, range: SonyCommand.playbackVolumeRange) } }
+        return nowPlaying?.volume
+    }
+
     /// The headset can show or change something that changes while you
     /// listen, so an open page should re-read it now and then.
     var hasLiveReadings: Bool {
@@ -336,4 +357,11 @@ final class HeadsetState: ObservableObject {
         isConnecting = false
         isActiveAudioOutput = false
     }
+}
+
+/// What the Now Playing controls show: play or pause, and the volume if the
+/// headset reports it.
+struct NowPlayingInfo: Equatable {
+    var isPlaying: Bool
+    var volume: HeadsetLevel?
 }

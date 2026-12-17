@@ -12,7 +12,7 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
 
 ## Features
 
-- **Menu bar:** a popover like the AirPods controls in Control Center: the battery of each earbud and the case, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE, Speak-to-Chat, button controls and the paired devices. The icon hides while no headphones are connected (you can turn that off in Settings).
+- **Menu bar:** a popover like the AirPods controls in Control Center: the battery of each earbud and the case, sound mode (Noise Cancelling, Ambient Sound, Off), ambient level, EQ preset, DSEE, Speak-to-Chat, a Now Playing row (previous, play/pause, next and the headphone volume, for headsets that report playback), button controls and the paired devices. The icon hides while no headphones are connected (you can turn that off in Settings).
 - **Main window:** laid out like System Settings, with your headphones at the top of the sidebar, their batteries, and every setting your headset reports:
   - **My Device:** batteries, sound mode (with an Adaptive pill on headsets that have automatic ambient sound), play/pause, track and volume controls, how the headphones are worn
   - **Sound:** listening mode (Background Music, Cinema), EQ presets, a band editor with Clear Bass, DSEE, connection priority (sound quality or stable connection), NC Optimizer, sound pressure
@@ -20,7 +20,7 @@ It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5,
   - **Controls:** what each earbud's button does, which modes the sound-mode button steps through, wearing detection, automatic power off
   - **Connections:** the devices the headset is paired with (connect, disconnect, choose which one plays audio), keep audio on this Mac, pairing mode
   - **Activity:** a live log of the Bluetooth traffic, to attach to bug reports
-- **Scenes:** save the current sound settings under a name (sound mode and ambient level, EQ preset or your own band levels, DSEE, Speak-to-Chat) and switch between scenes in one click, on the Scenes page or from the menu bar popover. A scene keeps only what your headset reports, and applying it to other headphones skips what they lack.
+- **Scenes:** save the current sound settings under a name (sound mode and ambient level, EQ preset or your own band levels, DSEE, Speak-to-Chat) and switch between scenes in one click, on the Scenes page or from the menu bar popover. A scene keeps only what your headset reports, and applying it to other headphones skips what they lack. A scene's summary names the EQ preset as the headphones it was saved from call it.
 - **Scene rules:** apply a scene automatically when headphones connect (any, or a particular pair), when an app comes to the front (say, a voice scene for Zoom; when you switch away it goes back to the settings from before, keeps them, or applies another scene, as you choose), or at a time of day on chosen weekdays. A change you make yourself wins until the next rule fires. Rules show no banner.
 - **Connected banner:** when the headset connects, a banner shows its battery and sound mode, then fades out after 3 s.
 - **⌥⌘A** cycles the sound modes from any app, **⌃⌥⌘S** the saved scenes.
@@ -101,6 +101,7 @@ packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbui
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
 packaging/icon/             make_icon.py draws the app icon (Pillow) into Assets.xcassets
 packaging/release-notes/    <version>.md: the hand-written start of each release's notes
+Tools/PopoverPreview/       render.sh draws the menu bar popover for made-up headsets into PNGs (every build uploads them)
 ```
 
 ## How the connection works

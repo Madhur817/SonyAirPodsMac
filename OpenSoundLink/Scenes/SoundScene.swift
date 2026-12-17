@@ -37,6 +37,10 @@ struct SoundScene: Identifiable, Equatable {
     var equalizerBands: [Int]?
     /// Clear Bass, saved with the bands on headsets that have it.
     var clearBass: Int?
+    /// The preset's name on the headset it was saved from, for brands other
+    /// than Sony, whose preset ids mean something else (nil on Sony, whose
+    /// names come from `SonyEQPreset`, and in scenes saved before 1.4).
+    var equalizerPresetName: String?
     /// Brand-specific settings by `HeadsetSetting` id: Sony's ambient level,
     /// Focus on Voice, DSEE and Speak-to-Chat, or another brand's extras.
     var extras: [String: HeadsetSceneValue] = [:]
@@ -231,6 +235,7 @@ extension SoundScene {
         }
         if current.equalizerPresetID != nil {
             equalizerPresetID = current.equalizerPresetID
+            equalizerPresetName = current.equalizerPresetName
             equalizerBands = current.equalizerBands
             clearBass = current.clearBass
         }
@@ -390,6 +395,9 @@ protocol SceneHeadset {
     func isActive(_ scene: SoundScene) -> Bool
     /// "Noise Cancelling, DSEE": what the scene holds that the headset lacks.
     func unavailableSummary(of scene: SoundScene) -> String?
+    /// The headset's own name for an EQ preset id, on brands other than
+    /// Sony (nil on Sony, whose names `SonyEQPreset` has).
+    func equalizerPresetName(for id: UInt8) -> String?
 }
 
 extension SonyDeviceStatus: SceneHeadset {
@@ -397,6 +405,7 @@ extension SonyDeviceStatus: SceneHeadset {
     func canApply(_ scene: SoundScene) -> Bool { !scene.settingsToApply(for: self).isEmpty }
     func isActive(_ scene: SoundScene) -> Bool { scene.isActive(on: self) }
     func unavailableSummary(of scene: SoundScene) -> String? { scene.unavailableSummary(for: self) }
+    func equalizerPresetName(for id: UInt8) -> String? { nil }
 }
 
 /// What applying a scene sends to a brand-neutral headset.
@@ -425,6 +434,7 @@ extension HeadsetSnapshot: SceneHeadset {
         var scene = SoundScene(id: id, name: name)
         scene.noiseControl = noiseControl?.current
         scene.equalizerPresetID = equalizer?.currentID
+        scene.equalizerPresetName = equalizer?.currentPreset?.name
         for setting in extras where setting.page == .sound || setting.page == .voice {
             if let value = HeadsetSceneValue(setting.value) { scene.extras[setting.id] = value }
         }
@@ -481,6 +491,10 @@ extension HeadsetSnapshot: SceneHeadset {
         let missing = plan(for: scene).missing
         return missing.isEmpty ? nil : missing.joined(separator: ", ")
     }
+
+    func equalizerPresetName(for id: UInt8) -> String? {
+        equalizer?.presets.first { $0.id == id }?.name
+    }
 }
 
 extension SoundScene {
@@ -514,7 +528,11 @@ extension SoundScene {
 extension SoundScene {
 
     /// "Ambient 12 · Bass Boost · DSEE on": what the scene sets, for lists.
-    var summary: String {
+    var summary: String { summary(on: nil) }
+
+    /// The summary, naming an EQ preset the scene didn't save a name for
+    /// from `headset` when the scene comes from a brand other than Sony.
+    func summary(on headset: SceneHeadset?) -> String {
         var parts: [String] = []
         switch soundMode {
         case .noiseCancelling?: parts.append(noiseControl?.title ?? SoundMode.noiseCancelling.displayName)
@@ -523,9 +541,7 @@ extension SoundScene {
         case nil: if let selection = noiseControl { parts.append(selection.title) }
         }
         if focusOnVoice == true { parts.append("Focus on Voice") }
-        if let preset = equalizerPresetID {
-            parts.append(preset == SonyEQPreset.off.rawValue ? "EQ Off" : EqualizerPresetInfo.displayName(for: preset))
-        }
+        if let title = equalizerTitle(on: headset) { parts.append(title) }
         if let enabled = dsee { parts.append(enabled ? "DSEE on" : "DSEE off") }
         if let enabled = speakToChat { parts.append(enabled ? "Speak-to-Chat on" : "Speak-to-Chat off") }
         for (key, value) in otherExtras.sorted(by: { $0.key < $1.key }) {
@@ -538,6 +554,33 @@ extension SoundScene {
         }
         return parts.isEmpty ? "No settings" : parts.joined(separator: " · ")
     }
+
+    /// The EQ preset's name, or nil without a preset. A preset id means
+    /// something different on each brand, so: the name saved with the scene;
+    /// else, for a scene from another brand (or one that could be from the
+    /// connected one), that headset's name for it, or "Equalizer"; else
+    /// Sony's name, as scenes always showed.
+    func equalizerTitle(on headset: SceneHeadset? = nil) -> String? {
+        guard let preset = equalizerPresetID else { return nil }
+        if let name = equalizerPresetName, !name.isEmpty { return name }
+        let headsetName = headset?.equalizerPresetName(for: preset)
+        if isFromOtherBrand || (!hasSonyOnlySettings && headsetName != nil) {
+            return headsetName ?? "Equalizer"
+        }
+        return preset == SonyEQPreset.off.rawValue ? "EQ Off" : EqualizerPresetInfo.displayName(for: preset)
+    }
+
+    /// Holds something only another brand saves: its own settings, a noise
+    /// level, or a noise mode Sony doesn't have.
+    var isFromOtherBrand: Bool {
+        !otherExtras.isEmpty || noiseControl?.level != nil || (noiseControl != nil && soundMode == nil)
+    }
+
+    /// Holds something only a Sony headset saves.
+    private var hasSonyOnlySettings: Bool {
+        ambientLevel != nil || focusOnVoice != nil || dsee != nil || speakToChat != nil
+            || equalizerBands != nil || clearBass != nil
+    }
 }
 
 // MARK: - Coding
@@ -549,14 +592,15 @@ extension SoundScene {
 /// the same, and an older version still reads scenes saved by this one. What
 /// those keys can't say is added under new keys that older versions ignore:
 /// `noiseMode` (a mode Sony lacks), `noiseLevel` and `extras` (other
-/// brands' settings by id).
+/// brands' settings by id) and `equalizerPresetName` (the preset's name on
+/// another brand).
 extension SoundScene: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, soundMode, ambientLevel, focusOnVoice
         case equalizerPresetID = "equalizerPreset"
         case equalizerBands, clearBass, dsee, speakToChat
-        case noiseMode, noiseLevel, extras
+        case noiseMode, noiseLevel, extras, equalizerPresetName
     }
 
     /// Lenient: a value this version doesn't understand (a newer sound mode,
@@ -588,6 +632,9 @@ extension SoundScene: Codable {
             .flatMap { UInt8(exactly: $0) }
         equalizerBands = try? container.decodeIfPresent([Int].self, forKey: .equalizerBands)
         clearBass = try? container.decodeIfPresent(Int.self, forKey: .clearBass)
+        if equalizerPresetID != nil {
+            equalizerPresetName = try? container.decodeIfPresent(String.self, forKey: .equalizerPresetName)
+        }
         dsee = try? container.decodeIfPresent(Bool.self, forKey: .dsee)
         speakToChat = try? container.decodeIfPresent(Bool.self, forKey: .speakToChat)
     }
@@ -609,6 +656,9 @@ extension SoundScene: Codable {
         try container.encodeIfPresent(equalizerPresetID, forKey: .equalizerPresetID)
         try container.encodeIfPresent(equalizerBands, forKey: .equalizerBands)
         try container.encodeIfPresent(clearBass, forKey: .clearBass)
+        if equalizerPresetID != nil {
+            try container.encodeIfPresent(equalizerPresetName, forKey: .equalizerPresetName)
+        }
         try container.encodeIfPresent(dsee, forKey: .dsee)
         try container.encodeIfPresent(speakToChat, forKey: .speakToChat)
         let others = otherExtras

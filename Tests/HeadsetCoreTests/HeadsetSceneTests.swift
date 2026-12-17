@@ -77,6 +77,74 @@ final class HeadsetSceneTests: XCTestCase {
         XCTAssertEqual(scene.equalizerPresetID, session.snapshot.equalizer?.currentID)
     }
 
+    // MARK: Summary
+
+    func testSummaryUsesTheBrandsPresetName() {
+        let scene = Self.snapshotWithExtras.capturedScene(id: Self.sampleID, name: "Commute")
+        XCTAssertEqual(scene.equalizerPresetName, "Bass")
+        XCTAssertTrue(scene.isFromOtherBrand)
+        let expected = "Noise Cancelling (Deep) · Bass · Bass 3 · GameMode on · Spatial"
+        XCTAssertEqual(scene.summary, expected, "not Sony's name for preset 1")
+        XCTAssertEqual(scene.summary(on: Self.snapshotWithExtras), expected)
+        XCTAssertEqual(scene.summary(on: SonyDeviceStatus()), expected)
+        XCTAssertEqual(scene.equalizerTitle(), "Bass")
+    }
+
+    func testPresetNameIsStoredAndRead() {
+        let scene = Self.snapshotWithExtras.capturedScene(id: Self.sampleID, name: "Commute")
+        let text = String(decoding: SceneLibrary(scenes: [scene]).jsonData, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""equalizerPreset":1,"equalizerPresetName":"Bass""#), text)
+        let decoded = SceneLibrary(jsonData: Data(text.utf8)).scenes
+        XCTAssertEqual(decoded, [scene])
+        XCTAssertEqual(decoded.first?.summary, scene.summary)
+
+        // A name without a preset, or of the wrong type, is dropped.
+        let json = """
+        [{"id": "0E5A4C59-6D43-4B53-9F0F-4E1C2B7A9D10", "name": "A", "equalizerPresetName": "Bass", "soundMode": "off"},
+         {"id": "6A0C8E35-1B7F-4D0A-8C55-2F9E3D4B1A20", "name": "B", "equalizerPreset": 1, "equalizerPresetName": 4}]
+        """
+        let scenes = SceneLibrary(jsonData: Data(json.utf8)).scenes
+        XCTAssertEqual(scenes.map(\.name), ["A", "B"])
+        XCTAssertNil(scenes[0].equalizerPresetName)
+        XCTAssertEqual(scenes[1].equalizerPresetID, 1)
+        XCTAssertNil(scenes[1].equalizerPresetName)
+        let reencoded = String(decoding: SceneLibrary(scenes: [scenes[0]]).jsonData, as: UTF8.self)
+        XCTAssertFalse(reencoded.contains("equalizerPresetName"))
+    }
+
+    func testOlderScenesWithoutANameUseTheConnectedHeadset() {
+        // Saved by 1.3 on OPPO buds: their settings, preset 1, no name.
+        let json = """
+        [{"id": "0E5A4C59-6D43-4B53-9F0F-4E1C2B7A9D10", "name": "Old", "soundMode": "noiseCancelling",
+          "noiseLevel": "deep", "equalizerPreset": 1, "extras": {"oppo.gameMode": true}}]
+        """
+        let old = SceneLibrary(jsonData: Data(json.utf8)).scenes[0]
+        XCTAssertNil(old.equalizerPresetName)
+        XCTAssertEqual(old.summary(on: Self.snapshotWithExtras), "Noise Cancelling (Deep) · Bass · GameMode on")
+        XCTAssertEqual(old.summary, "Noise Cancelling (Deep) · Equalizer · GameMode on",
+                       "never Sony's name for another brand's preset")
+
+        // Only a preset: Sony's name unless the connected headset of another brand lists it.
+        let bare = SoundScene(id: Self.sampleID, name: "Bare", equalizerPresetID: 1)
+        XCTAssertEqual(bare.summary(on: Self.snapshotWithExtras), "Bass")
+        XCTAssertEqual(bare.summary, EqualizerPresetInfo.displayName(for: 1))
+        XCTAssertEqual(bare.summary(on: SonyDeviceStatus()), EqualizerPresetInfo.displayName(for: 1))
+
+        // Updating it from the buds stores the name.
+        var updated = old
+        XCTAssertTrue(updated.capture(Self.snapshotWithExtras))
+        XCTAssertEqual(updated.equalizerPresetName, "Bass")
+    }
+
+    func testCustomPresetMissingFromTheListHasNoName() {
+        var snapshot = Self.snapshotWithExtras
+        snapshot.equalizer?.currentID = 9
+        let scene = snapshot.capturedScene(id: Self.sampleID, name: "Custom")
+        XCTAssertEqual(scene.equalizerPresetID, 9)
+        XCTAssertNil(scene.equalizerPresetName)
+        XCTAssertTrue(scene.summary.contains("Equalizer"), scene.summary)
+    }
+
     // MARK: Applying
 
     func testPlanFitsTheSceneToTheHeadset() {

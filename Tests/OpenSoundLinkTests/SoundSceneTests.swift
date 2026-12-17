@@ -273,6 +273,41 @@ final class SoundSceneTests: XCTestCase {
         XCTAssertEqual(SoundScene(name: "d", soundMode: .ambientSound, dsee: false).summary, "Ambient Sound · DSEE off")
     }
 
+    func testSonySummariesKeepSonyPresetNames() {
+        let scene = SoundScene(name: "Commute", capturing: Self.fullStatus)
+        XCTAssertNil(scene.equalizerPresetName, "a Sony scene saves no preset name")
+        XCTAssertFalse(scene.isFromOtherBrand)
+        let expected = "Ambient 12 · Focus on Voice · Bass Boost · DSEE on · Speak-to-Chat off"
+        XCTAssertEqual(scene.summary(on: Self.fullStatus), expected)
+        XCTAssertEqual(scene.summary(on: nil), expected)
+
+        // Shown while another brand is connected, whose preset 0x10 is something else.
+        var other = HeadsetSnapshot(brand: .oppoFamily, deviceName: "Buds")
+        other.equalizer = HeadsetEqualizerState(presets: [HeadsetEqualizerPreset(id: SonyEQPreset.bassBoost.rawValue,
+                                                                                 name: "Bold")], currentID: nil)
+        XCTAssertEqual(scene.summary(on: other), expected, "Sony's settings mark it as a Sony scene")
+        XCTAssertEqual(SoundScene(name: "b", soundMode: .noiseCancelling, equalizerPresetID: 0x00).summary(on: Self.fullStatus),
+                       "Noise Cancelling · EQ Off")
+    }
+
+    func testSonyStoredFormHasNoPresetName() {
+        let scene = SoundScene(id: Self.sampleID, name: "Commute", capturing: Self.fullStatus)
+        let text = String(decoding: SceneLibrary(scenes: [scene]).jsonData, as: UTF8.self)
+        XCTAssertEqual(text, #"[{"ambientLevel":12,"dsee":true,"equalizerPreset":22,"focusOnVoice":true,"#
+                       + #""id":"0E5A4C59-6D43-4B53-9F0F-4E1C2B7A9D10","name":"Commute","soundMode":"ambientSound","#
+                       + #""speakToChat":false}]"#)
+        XCTAssertFalse(text.contains("equalizerPresetName"))
+        XCTAssertEqual(SceneLibrary(jsonData: Data(text.utf8)).scenes, [scene])
+
+        // Updating an OPPO scene from a Sony headset drops the OPPO name with its preset.
+        var mixed = SoundScene(id: Self.sampleID, name: "Mixed", equalizerPresetID: 3)
+        mixed.equalizerPresetName = "Bass"
+        XCTAssertTrue(mixed.capture(Self.fullStatus))
+        XCTAssertEqual(mixed.equalizerPresetID, SonyEQPreset.bassBoost.rawValue)
+        XCTAssertNil(mixed.equalizerPresetName)
+        XCTAssertTrue(mixed.summary.contains("Bass Boost"), mixed.summary)
+    }
+
     // MARK: Storage
 
     func testJSONRoundTrip() {

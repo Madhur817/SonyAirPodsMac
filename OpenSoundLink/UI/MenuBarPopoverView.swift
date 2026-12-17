@@ -4,9 +4,9 @@
 //
 //  Control Center–style popover, like the AirPods controls: device header
 //  with battery rings, sound-mode pills, ambient level, EQ preset, DSEE,
-//  Speak-to-Chat, scenes (once there are any), button controls and the
-//  multipoint device list. Settings… opens the main window for everything
-//  else.
+//  Speak-to-Chat, Now Playing (while the headset reports playback), scenes
+//  (once there are any), button controls and the multipoint device list.
+//  Settings… opens the main window for everything else.
 //
 
 import SwiftUI
@@ -49,6 +49,9 @@ struct MenuBarPopoverView: View {
                     if hasGenericSettings {
                         genericSettingsSection
                     }
+                }
+                if let playback = state.nowPlaying {
+                    nowPlayingSection(playback)
                 }
                 if !scenes.scenes.isEmpty {
                     scenesSection
@@ -284,6 +287,28 @@ struct MenuBarPopoverView: View {
         .controlSize(.mini)
     }
 
+    // MARK: Now Playing
+
+    /// Media keys and volume for whatever device is playing, like the Now
+    /// Playing module in Control Center. Shown only while the headset
+    /// reports playback state.
+    private func nowPlayingSection(_ playback: NowPlayingInfo) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                sectionTitle("Now Playing")
+                Spacer()
+                PlaybackTransportButtons(isPlaying: playback.isPlaying, compact: true) { manager.sendMediaKey($0) }
+            }
+            if let volume = playback.volume {
+                HeadsetVolumeSlider(level: volume) { manager.setVolume($0) }
+                    .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
     // MARK: Scenes
 
     /// One click applies a scene; they're edited in the main window.
@@ -320,7 +345,7 @@ struct MenuBarPopoverView: View {
         .buttonStyle(.plain)
         .disabled(!canApply)
         .opacity(canApply ? 1 : 0.45)
-        .help(canApply ? scene.summary : "Nothing in this scene applies to these headphones")
+        .help(canApply ? scene.summary(on: state.sceneHeadset) : "Nothing in this scene applies to these headphones")
         .accessibilityLabel("Apply scene \(scene.name)")
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
