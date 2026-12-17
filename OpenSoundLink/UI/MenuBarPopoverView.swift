@@ -93,9 +93,7 @@ struct MenuBarPopoverView: View {
                 .opacity(state.isDeviceConnected ? 1 : 0.4)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.isDeviceConnected ? state.displayName : "Headphones")
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
+                deviceName
                 HStack(spacing: 5) {
                     Circle()
                         .fill(statusColor)
@@ -109,17 +107,31 @@ struct MenuBarPopoverView: View {
                     }
                 }
             }
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             batteryDetail
         }
     }
 
+    /// The whole name, next to three battery rings too: on one line if it
+    /// fits, else a little smaller, else on two lines.
+    private var deviceName: some View {
+        let name = state.isDeviceConnected ? state.displayName : "Headphones"
+        return ViewThatFits(in: .horizontal) {
+            Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+    }
+
     @ViewBuilder
     private var batteryDetail: some View {
         if state.deviceForm == .earbuds, state.isDeviceConnected {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 EarbudBatteryCell(label: "L", symbolName: "earbuds", reading: state.leftBattery)
                 EarbudBatteryCell(label: "R", symbolName: "earbuds", reading: state.rightBattery)
                 EarbudBatteryCell(label: "Case", symbolName: "earbuds.case", reading: state.caseBattery)
@@ -278,13 +290,17 @@ struct MenuBarPopoverView: View {
         .background(cardBackground)
     }
 
+    /// Label leading, switch trailing, like the card's other rows.
     private func settingRow(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
+        HStack {
             Label(title, systemImage: symbol)
                 .font(.system(size: 12, weight: .medium))
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
         }
-        .toggleStyle(.switch)
-        .controlSize(.mini)
     }
 
     // MARK: Now Playing

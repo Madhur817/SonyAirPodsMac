@@ -62,6 +62,34 @@ enum RenderPopover {
                 status.volume = 9
                 connect(state, name: "WF-1000XM5", status: status)
             },
+            Sample(name: "sony-earbuds-short-name") { state, _ in
+                var status = sonyStatus(form: .earbuds)
+                status.soundControl = .ambientOnly
+                status.soundMode = .off
+                status.leftBattery = BatteryReading(level: 100, isCharging: false)
+                status.rightBattery = BatteryReading(level: 95, isCharging: false)
+                status.caseBattery = BatteryReading(level: 100, isCharging: true)
+                status.pairedDevices = nil
+                connect(state, name: "WF-C510", status: status)
+            },
+            Sample(name: "oneplus-long-name") { state, _ in
+                let name = "OnePlus Nord Buds 3 Pro"
+                state.resetForNewDevice(name: name, address: "00:11:22:33:44:66", brand: .oppoFamily)
+                state.isDeviceConnected = true
+                var snapshot = HeadsetSnapshot(brand: .oppoFamily, deviceName: name)
+                snapshot.isChannelOpen = true
+                snapshot.isHandshakeComplete = true
+                snapshot.batteries = HeadsetBatteries(left: HeadsetBattery(level: 80), right: HeadsetBattery(level: 75),
+                                                      chargingCase: HeadsetBattery(level: 100, isCharging: true))
+                snapshot.noiseControl = HeadsetNoiseControlState(
+                    options: [.noiseCancelling, .transparency, .off], current: .noiseCancelling)
+                snapshot.equalizer = HeadsetEqualizerState(presets: [HeadsetEqualizerPreset(id: 0, name: "Balanced"),
+                                                                     HeadsetEqualizerPreset(id: 1, name: "Bass")],
+                                                           currentID: 0)
+                snapshot.extras = [HeadsetSetting(id: "oppo.gameMode", title: "Game Mode", page: .sound,
+                                                  value: .toggle(false))]
+                state.apply(snapshot)
+            },
             Sample(name: "sony-no-playback") { state, _ in
                 var status = sonyStatus(form: .overEar)
                 status.battery = BatteryReading(level: 55, isCharging: false)
