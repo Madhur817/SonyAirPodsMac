@@ -28,6 +28,7 @@ enum OPPOCommand {
     static let noiseControlQuery: UInt16 = 0x010C  // 01 01 → 00 01 01 <mode mask LE> [§14]
     static let equalizerQuery: UInt16 = 0x010F     // → 00 <preset id> [§17]
     static let featureQuery: UInt16 = 0x010D       // <count> <ids> → 00 <count> (<id> <value>)… [§16]
+    static let gestureQuery: UInt16 = 0x0108       // → 00 <count> (<dev> <button> <act> <fn>)… [§15]
 
     static let offeredEvents: UInt16 = 0x0200      // → 00 <count> <codes> [§8]
     static let subscribeOne: UInt16 = 0x0201       // <code> [§8]
@@ -37,6 +38,10 @@ enum OPPOCommand {
     static let noiseControlSet: UInt16 = 0x0404    // 01 01 <mask LE> → 84 04 <status> [§14]
     static let equalizerSet: UInt16 = 0x0406       // <preset id> → 84 06 <status> [§17]
     static let featureSet: UInt16 = 0x0403         // <id> <01|00> → 84 03 <status> [§16]
+    static let gestureSet: UInt16 = 0x0401         // <count> (<dev> <button> <act> <fn>)… → 84 01 <status> [§15]
+    /// Game sound type. Only its bitmap bit is used: buds that have it take
+    /// low latency on switch `28` instead of `06`. [§16, §18]
+    static let gameSound: UInt16 = 0x0423
 
     // Requests from the buds that must be answered [§11].
     static let timeRequest: UInt16 = 0x0500
@@ -56,11 +61,13 @@ enum OPPOCommand {
     static let bitmapBit: [UInt16: Int] = [
         firmware: 0,
         battery: 1,
+        gestureQuery: 3, gestureSet: 3,
         wearing: 4,
         featureSet: 7,
         noiseControlQuery: 8, noiseControlSet: 8,
         equalizerQuery: 10, equalizerSet: 10,
         subscribe: 22,
+        gameSound: 49,
         0x0405: 9,   // fit test (decides push 04)
         0x040D: 19,  // hearing test (push 08)
         0x0412: 26   // personalised ANC (push 0B)
@@ -84,8 +91,18 @@ enum OPPOFeature {
     /// Asked first in every status read; the vendor app ignores the value.
     static let firstQueried: UInt8 = 0x05
     /// Game mode; the apps call it Low latency mode. Not on models whose
-    /// bitmap has `0x0423` (they use `28`); none of ours does.
+    /// bitmap has `0x0423`: they use `lowLatencyMain`.
     static let lowLatency: UInt8 = 0x06
+    /// Game mode's switch on buds whose bitmap has `0x0423` (HeyMelody writes
+    /// and reads `28` there). [§16, QuickBuds `RowRules.gameModeId`]
+    static let lowLatencyMain: UInt8 = 0x28
+
+    /// The low latency switch for these buds: the model's own id when a
+    /// capture proved one, else `28` when the bitmap has `0x0423`, else `06`.
+    static func lowLatencyID(model: OPPOModel?, bitmap: OPPOCommandBitmap?) -> UInt8 {
+        if let id = model?.lowLatencyFeatureID { return id }
+        return bitmap?.allows(OPPOCommand.gameSound) == true ? lowLatencyMain : lowLatency
+    }
 }
 
 /// Status byte of a write reply. 00 = accepted (not proof it was applied:
@@ -189,6 +206,36 @@ enum OPPORequest {
     static func setFeature(_ id: UInt8, on: Bool) -> (UInt16, [UInt8]) {
         (OPPOCommand.featureSet, [id, on ? 0x01 : 0x00])
     }
+
+    /// `0108`: read the gesture table. [§15]
+    static func gestures() -> (UInt16, [UInt8]) { (OPPOCommand.gestureQuery, []) }
+
+    /// `0401 <count> (<dev> <button> <act> <fn>)…`. A bud's change goes back
+    /// as the whole table, the other entries as last read; holding both buds
+    /// is one entry (`04 01 04 <fn>`). [§15, §21.4]
+    static func setGestures(_ entries: [OPPOGestureEntry]) -> (UInt16, [UInt8]) {
+        precondition(entries.count <= 0xFF)
+        return (OPPOCommand.gestureSet, [UInt8(entries.count)] + entries.flatMap { $0.bytes })
+    }
+}
+
+/// One entry of the gesture table: which bud (`01` left, `02` right, `04`
+/// both), which button group (`01` main, `06` on a call), which gesture
+/// (`act`: 1 single, 2 double, 3 triple tap, 4 hold, 5 slide, 6 long hold)
+/// and the function bound to it. [§15]
+struct OPPOGestureEntry: Equatable {
+    var device: UInt8
+    var button: UInt8
+    var action: UInt8
+    var function: UInt8
+
+    static let left: UInt8 = 0x01
+    static let right: UInt8 = 0x02
+    static let bothBuds: UInt8 = 0x04
+    static let mainButton: UInt8 = 0x01
+    static let onCallButton: UInt8 = 0x06
+
+    var bytes: [UInt8] { [device, button, action, function] }
 }
 
 // MARK: - Replies and pushes
@@ -331,6 +378,20 @@ enum OPPOReply {
         return body.first.map { $0 != 0 }
     }
 
+    /// The gesture table from `0x8108`: `00 <count>` then `count` four-byte
+    /// entries. A reply with no entries is no table (nil): a write is built
+    /// from the last good one. [§15]
+    static func gestures(_ payload: [UInt8]) -> [OPPOGestureEntry]? {
+        guard payload.count >= 2, payload[0] == 0x00 else { return nil }
+        let body = Array(payload.dropFirst(2))
+        let count = min(Int(payload[1]), body.count / 4)
+        guard count > 0 else { return nil }
+        return (0..<count).map { i in
+            OPPOGestureEntry(device: body[4 * i], button: body[4 * i + 1],
+                             action: body[4 * i + 2], function: body[4 * i + 3])
+        }
+    }
+
     /// Status byte of a write reply (`84xx <status> …`).
     static func writeStatus(_ payload: [UInt8]) -> UInt8? { payload.first }
 
@@ -352,7 +413,8 @@ enum OPPODescribe {
         5: "0400 find", 6: "0402", 7: "0403 feature switches", 8: "010C/0404 noise control",
         9: "0405 fit test", 10: "010F/0406 EQ", 11: "0407", 13: "0408", 14: "0409", 17: "0114 codec",
         19: "040D hearing test", 20: "040F", 21: "0410", 22: "0205 subscribe", 23: "0F00",
-        25: "0411", 26: "0412 personalised ANC", 27: "0413 dual connection", 29: "040B", 30: "0415"
+        25: "0411", 26: "0412 personalised ANC", 27: "0413 dual connection", 29: "040B", 30: "0415",
+        49: "0423 game sound"
     ]
 
     static let eventNames: [UInt8: String] = [
@@ -365,7 +427,7 @@ enum OPPODescribe {
         0x04: "wear detection", 0x05: "unknown", 0x06: "low latency", 0x07: "party mode",
         0x08: "auto-answer", 0x09: "enhance voices", 0x0B: "hearing profile", 0x11: "dual connection",
         0x18: "Hi-Res", 0x1A: "wind noise", 0x1B: "3D sound", 0x1D: "bass boost (BassWave)",
-        0x26: "find phone", 0x28: "game mode main switch", 0x36: "virtual bass"
+        0x26: "find phone", 0x28: "low latency (main switch)", 0x36: "virtual bass"
     ]
 
     static func bitmap(_ map: OPPOCommandBitmap) -> String {
@@ -384,6 +446,15 @@ enum OPPODescribe {
         "feature switches: " + (pairs.isEmpty ? "none" : pairs.map { pair in
             String(format: "%02X=%02X", pair.id, pair.value) + (featureNames[pair.id].map { " (\($0))" } ?? "")
         }.joined(separator: ", "))
+    }
+
+    /// The gesture table, readable: `left 01/02=01` is dev/button/act = fn.
+    static func gestures(_ entries: [OPPOGestureEntry]) -> String {
+        let devices: [UInt8: String] = [0x01: "left", 0x02: "right", 0x04: "both"]
+        return "gesture table: " + entries.map { e in
+            (devices[e.device] ?? String(format: "dev %02X", e.device))
+                + String(format: " %02X/%02X=%02X", e.button, e.action, e.function)
+        }.joined(separator: ", ")
     }
 
     static func hex(_ bytes: [UInt8]) -> String {

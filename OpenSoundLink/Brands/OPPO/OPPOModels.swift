@@ -18,8 +18,11 @@
 //  2026-12-15): its `ancModes` slots are the bits here (mode 1 Off, 2
 //  Transparency, 3 Light, 8 Medium, 4 Deep, 5 noise cancelling, 7 Smart),
 //  its realme `eqPresets` types 101-104 are ids 0-3 (realme Link's names),
-//  and `confirmed: game` with `06` in `statusQuery` gives `hasLowLatency`.
-//  docs/multi-brand.md lists the evidence.
+//  and `confirmed: game` with `06` in `statusQuery` gives `hasLowLatency`
+//  (on OnePlus and OPPO models too, for 1.4.0: `confirmed: game` alone, with
+//  the switch id chosen from the bitmap as QuickBuds does). The `gestures`
+//  rows (and `bothHold`, `oneButton`, `oldTrackBytes`) give the touch
+//  controls (OPPOGestures.swift). docs/multi-brand.md lists the evidence.
 //
 //  Foundation-only.
 //
@@ -53,9 +56,14 @@ struct OPPOModel: Equatable {
     var equalizerPresets: [HeadsetEqualizerPreset] = []
     /// An owner confirmed noise-control writes by reading them back.
     var verifiedOnHardware = false
-    /// Low latency (game mode) switch `06`: the model's owners confirmed it
-    /// (QuickBuds `confirmed: game`). Shown once `0x810D` lists `06`. [§16, §21.9]
+    /// Low latency (game mode): the model's owners confirmed it (QuickBuds
+    /// `confirmed: game`). Shown once `0x810D` lists the switch. [§16, §21.9]
     var hasLowLatency = false
+    /// The low latency switch id when a capture proved it (QuickBuds
+    /// `gameId`); nil = by the bitmap (`OPPOFeature.lowLatencyID`).
+    var lowLatencyFeatureID: UInt8? = nil
+    /// Touch controls (QuickBuds' `gestures` rows); nil = none offered.
+    var gestures: OPPOGestureLayout? = nil
 
     /// The option a report mask means: the first option (in table order)
     /// whose report bit is the lowest set bit that any option claims.
@@ -135,60 +143,89 @@ enum OPPOModelCatalog {
     /// noise control; `lowLatency` defaults to on (owners confirmed game
     /// mode); pass false where QuickBuds has no such confirmation.
     private static func realme(_ id: String, _ name: String, noise: [HeadsetNoiseLevel]? = nil,
-                               lowLatency: Bool = true, verified: Bool = false) -> OPPOModel {
+                               lowLatency: Bool = true, verified: Bool = false,
+                               gestures: OPPOGestureLayout? = nil) -> OPPOModel {
         OPPOModel(productID: id, name: name, noiseOptions: noise.map { realmeNoise(levels: $0) } ?? [],
-                  equalizerPresets: realmeEQ, verifiedOnHardware: verified, hasLowLatency: lowLatency)
+                  equalizerPresets: realmeEQ, verifiedOnHardware: verified, hasLowLatency: lowLatency,
+                  gestures: gestures)
     }
+
+    // MARK: Touch controls (models.json `gestures`: code, options mask) [§21.4]
+
+    private typealias G = OPPOGestureLayout
+    /// Most realme buds with a noise-control hold: double tap (581: none,
+    /// play/pause, next, voice assistant) and triple tap (8825: those plus
+    /// volume up / down and game mode). Their hold is the noise cycle: not here.
+    private static let realmeTapsWide = G([(2, 581), (3, 8825)])
+    /// As above, triple tap without volume (8801).
+    private static let realmeTapsNarrow = G([(2, 581), (3, 8801)])
+    /// As above, triple tap with switch devices too (12921).
+    private static let realmeTapsSwitch = G([(2, 581), (3, 12921)])
+    /// realme Buds T110, T200 Lite, Air 3S: double tap, triple tap and hold,
+    /// each with 637 (none, play/pause, previous, next, voice assistant,
+    /// volume up / down), plus holding both buds.
+    private static let realmeTapsAndHold = G([(2, 637), (3, 637), (4, 637)], bothHold: true)
+    /// realme neckbands: one button, single / double / triple press and hold,
+    /// each 8805 (none, play/pause, next, voice assistant, game mode).
+    private static let realmeNeckband = G([(1, 8805), (2, 8805), (3, 8805), (4, 8805)], oneButton: true)
 
     // MARK: Table
 
     static let models: [OPPOModel] = [
         OPPOModel(productID: "065414", name: "OnePlus Buds 4",
-                  noiseOptions: budsFourNoise, equalizerPresets: budsFourEQ, verifiedOnHardware: true),
+                  noiseOptions: budsFourNoise, equalizerPresets: budsFourEQ, verifiedOnHardware: true,
+                  hasLowLatency: true, gestures: G([(1, 516), (2, 8807), (3, 3154531), (5, 3584)])),
         OPPOModel(productID: "064414", name: "OnePlus Nord Buds 3 Pro",
                   noiseOptions: budsFourNoNoiseAdaptive,
-                  equalizerPresets: presets([(3, "Balanced"), (4, "Clear Vocals"), (5, "Bass")])),
+                  equalizerPresets: presets([(3, "Balanced"), (4, "Clear Vocals"), (5, "Bass")]),
+                  hasLowLatency: true, gestures: G([(1, 516), (2, 8807), (3, 8803), (6, 536)])),
         OPPOModel(productID: "060C14", name: "OnePlus Buds Pro",
-                  noiseOptions: flatNoiseWithSmart, equalizerPresets: budsProEQ),
+                  noiseOptions: flatNoiseWithSmart, equalizerPresets: budsProEQ, gestures: G([(3, 33)])),
         OPPOModel(productID: "061014", name: "OnePlus Buds Z2",
-                  noiseOptions: flatNoise, equalizerPresets: budsProEQ),
-        OPPOModel(productID: "060414", name: "OnePlus Buds"),
-        OPPOModel(productID: "060814", name: "OnePlus Buds Z"),
-        OPPOModel(productID: "061410", name: "OPPO Enco X", noiseOptions: flatNoise),
+                  noiseOptions: flatNoise, equalizerPresets: budsProEQ,
+                  hasLowLatency: true, gestures: G([(1, 612), (2, 613), (3, 613), (6, 4608)])),
+        OPPOModel(productID: "060414", name: "OnePlus Buds", gestures: G([(2, 101)], oldTrackBytes: true)),
+        OPPOModel(productID: "060814", name: "OnePlus Buds Z", gestures: G([(2, 101)], oldTrackBytes: true)),
+        OPPOModel(productID: "061410", name: "OPPO Enco X", noiseOptions: flatNoise,
+                  gestures: G([(2, 612), (3, 515), (5, 3584), (6, 4608)])),
         // Reports 060C12 (the realme Buds Q2s id): matched by name first.
-        OPPOModel(productID: "064810", name: "OPPO Enco Buds2"),
+        OPPOModel(productID: "064810", name: "OPPO Enco Buds2", hasLowLatency: true,
+                  gestures: G([(1, 516), (2, 8805), (3, 8801), (4, 536)])),
         // realme. Full = Light, Medium, Deep and Smart; LMD = no Smart; NC = one level.
-        realme("064C12", "realme Buds Air7 Pro", noise: fullLevels, verified: true),
-        realme("061C12", "realme Buds Air 5 Pro", noise: fullLevels, lowLatency: false),
-        realme("063C12", "realme Buds T310", noise: [.light, .medium, .deep]),
-        realme("062412", "realme Buds T300", noise: []),
-        realme("065452", "realme Buds T200", noise: []),
-        realme("065852", "realme Buds T200x", noise: []),
-        realme("065052", "realme Buds T200 Lite"),
-        realme("067052", "realme Buds T500", noise: []),
-        realme("066452", "realme Buds T500 Pro", noise: fullLevels),
-        realme("067452", "realme Buds T500 Pro Harry Potter Edition", noise: fullLevels, lowLatency: false),
-        realme("067852", "realme TechLife Buds T500 Pro", noise: fullLevels, lowLatency: false),
-        realme("062012", "realme Buds Air 5", noise: fullLevels),
-        realme("063412", "realme Buds Air6", noise: fullLevels),
-        realme("063012", "realme Buds Air6 Pro", noise: fullLevels),
-        realme("064812", "realme Buds Air7", noise: fullLevels),
-        realme("066812", "realme Buds Air8", noise: fullLevels),
-        realme("066C12", "realme Buds Air8 Pro", noise: fullLevels),
-        realme("063812", "realme Buds N1 Pro", noise: fullLevels, lowLatency: false),
-        realme("064012", "realme Buds N1", noise: [.light, .medium, .deep], lowLatency: false),
+        realme("064C12", "realme Buds Air7 Pro", noise: fullLevels, verified: true, gestures: realmeTapsNarrow),
+        realme("061C12", "realme Buds Air 5 Pro", noise: fullLevels, lowLatency: false, gestures: realmeTapsWide),
+        realme("063C12", "realme Buds T310", noise: [.light, .medium, .deep], gestures: realmeTapsWide),
+        realme("062412", "realme Buds T300", noise: [], gestures: realmeTapsSwitch),
+        realme("065452", "realme Buds T200", noise: [], gestures: realmeTapsWide),
+        realme("065852", "realme Buds T200x", noise: [], gestures: G([(2, 637), (3, 8829)], bothHold: true)),
+        realme("065052", "realme Buds T200 Lite", gestures: realmeTapsAndHold),
+        realme("067052", "realme Buds T500", noise: [], gestures: realmeTapsWide),
+        realme("066452", "realme Buds T500 Pro", noise: fullLevels, gestures: realmeTapsWide),
+        realme("067452", "realme Buds T500 Pro Harry Potter Edition", noise: fullLevels, lowLatency: false,
+               gestures: realmeTapsWide),
+        realme("067852", "realme TechLife Buds T500 Pro", noise: fullLevels, lowLatency: false,
+               gestures: realmeTapsWide),
+        realme("062012", "realme Buds Air 5", noise: fullLevels, gestures: realmeTapsSwitch),
+        realme("063412", "realme Buds Air6", noise: fullLevels, gestures: realmeTapsSwitch),
+        realme("063012", "realme Buds Air6 Pro", noise: fullLevels, gestures: realmeTapsWide),
+        realme("064812", "realme Buds Air7", noise: fullLevels, gestures: realmeTapsWide),
+        realme("066812", "realme Buds Air8", noise: fullLevels, gestures: realmeTapsWide),
+        realme("066C12", "realme Buds Air8 Pro", noise: fullLevels, gestures: realmeTapsNarrow),
+        realme("063812", "realme Buds N1 Pro", noise: fullLevels, lowLatency: false, gestures: realmeTapsSwitch),
+        realme("064012", "realme Buds N1", noise: [.light, .medium, .deep], lowLatency: false,
+               gestures: realmeTapsWide),
         realme("050812", "realme Buds Wireless 3", noise: []),
-        realme("050C12", "realme Buds Wireless 3 Neo", lowLatency: false),
-        realme("051412", "realme Buds Wireless 5 ANC", noise: fullLevels),
-        realme("051812", "realme Buds Wireless 6 Neo", lowLatency: false),
-        realme("051C52", "realme Buds Wireless 6", lowLatency: false),
-        realme("052052", "realme Buds Wireless 6 ANC", noise: fullLevels, lowLatency: false),
-        realme("061012", "realme Buds Air 3S", lowLatency: false),
-        realme("065C12", "realme Buds Clip", lowLatency: false),
-        realme("066012", "realme TechLife Buds", lowLatency: false),
+        realme("050C12", "realme Buds Wireless 3 Neo", lowLatency: false, gestures: realmeNeckband),
+        realme("051412", "realme Buds Wireless 5 ANC", noise: fullLevels, gestures: realmeNeckband),
+        realme("051812", "realme Buds Wireless 6 Neo", lowLatency: false, gestures: realmeNeckband),
+        realme("051C52", "realme Buds Wireless 6", lowLatency: false, gestures: realmeNeckband),
+        realme("052052", "realme Buds Wireless 6 ANC", noise: fullLevels, lowLatency: false, gestures: realmeNeckband),
+        realme("061012", "realme Buds Air 3S", lowLatency: false, gestures: realmeTapsAndHold),
+        realme("065C12", "realme Buds Clip", lowLatency: false, gestures: realmeTapsWide),
+        realme("066012", "realme TechLife Buds", lowLatency: false, gestures: realmeTapsWide),
         // No EQ: realme Link shows Bass Boost+, Balanced and Bright on the
         // T110, with ids no source has (QuickBuds §17: "no EQ until a capture").
-        OPPOModel(productID: "062812", name: "realme Buds T110", hasLowLatency: true),
+        OPPOModel(productID: "062812", name: "realme Buds T110", hasLowLatency: true, gestures: realmeTapsAndHold),
         OPPOModel(productID: "060020", name: "realme Buds T100", hasLowLatency: true),
         OPPOModel(productID: "061412", name: "realme Buds T100", hasLowLatency: true),
         OPPOModel(productID: "200006", name: "realme Buds Air Pro", noiseOptions: realmeNoise(levels: [])),
