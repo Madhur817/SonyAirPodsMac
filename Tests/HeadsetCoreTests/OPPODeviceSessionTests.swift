@@ -165,16 +165,7 @@ final class OPPODeviceSessionTests: XCTestCase {
 
     // MARK: realme Buds T110: low latency and the diagnostics
 
-    /// T110: seqless replies, a bitmap with EQ (bit 10) and feature switches (bit 7).
-    private func t110Config() -> FakeOPPOBuds.Config {
-        var config = FakeOPPOBuds.Config()
-        config.seqless = true
-        config.productIDBytes = [0x12, 0x28, 0x06]
-        config.bitmap = [0x93, 0x04]
-        config.offeredEvents = [0x01, 0x02, 0x05]
-        config.equalizerID = 0x02
-        return config
-    }
+    private func t110Config() -> FakeOPPOBuds.Config { FakeOPPOBuds.t110Config() }
 
     private var lowLatency: Bool? {
         guard let setting = session.snapshot.extras.first(where: { $0.id == OPPOSetting.lowLatency }),
@@ -252,13 +243,16 @@ final class OPPODeviceSessionTests: XCTestCase {
     }
 
     func testModelsWithoutLowLatencyNeverAskForSwitches() {
-        makeSession()  // OnePlus Buds 4: not in this change
+        var config = FakeOPPOBuds.Config()
+        config.productIDBytes = [0x14, 0x0C, 0x06]  // OnePlus Buds Pro: no `confirmed: game`
+        makeSession(name: "OnePlus Buds Pro", config: config)
         connect()
+        XCTAssertEqual(session.snapshot.modelName, "OnePlus Buds Pro")
         XCTAssertTrue(buds.sent(0x010D).isEmpty)
         session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
         buds.run()
         XCTAssertTrue(buds.sent(0x0403).isEmpty)
-        XCTAssertTrue(session.snapshot.extras.isEmpty)
+        XCTAssertNil(lowLatency)
     }
 
     func testUnknownEqualizerIDsAreLoggedForMapping() {
@@ -274,8 +268,9 @@ final class OPPODeviceSessionTests: XCTestCase {
         XCTAssertEqual(logLines.filter { $0.hasPrefix("EQ preset id 00 (changed on the buds (0504))") }.count, 1,
                        "logged once per connection")
         XCTAssertNil(session.snapshot.equalizer)
-        XCTAssertTrue(logLines.contains("command bitmap 93 04; bits set: 0 0105 firmware, 1 0106 battery, "
-                                        + "4 0109 wearing, 7 0403 feature switches, 10 010F/0406 EQ"))
+        XCTAssertTrue(logLines.contains("command bitmap 8F 0C; bits set: 0 0105 firmware, 1 0106 battery, "
+                                        + "2 0107, 3 0108/0401 gestures, 7 0403 feature switches, 10 010F/0406 EQ, 11 0407"),
+                      logLines.joined(separator: "\n"))
         XCTAssertTrue(logLines.contains("offered events: 01 battery, 02 wearing, 05 game mode"))
         XCTAssertTrue(logLines.contains("feature switches: 05=00 (unknown), 06=00 (low latency)"))
     }

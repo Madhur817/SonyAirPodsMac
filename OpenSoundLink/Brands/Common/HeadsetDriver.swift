@@ -9,8 +9,9 @@
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
 //  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
-//  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose),
-//  Samsung Galaxy Buds (Brands/Samsung) and Huawei / Honor (Brands/Huawei)
+//  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose) and
+//  Samsung Galaxy Buds (Brands/Samsung), Xiaomi / Redmi (Brands/Xiaomi) and
+//  Huawei / Honor (Brands/Huawei)
 //  implement it; the app's
 //  HeadsetController runs whichever the connected device needs.
 //
@@ -36,6 +37,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case bose
     /// Samsung Galaxy Buds.
     case samsung
+    /// Xiaomi and Redmi earbuds (the "MIWEAR" protocol).
+    case xiaomi
     /// Huawei FreeBuds / FreeClip / FreeLace and Honor Earbuds.
     case huawei
 
@@ -47,6 +50,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .nothing: return "Nothing, CMF"
         case .bose: return "Bose"
         case .samsung: return "Samsung"
+        case .xiaomi: return "Xiaomi, Redmi"
         case .huawei: return "Huawei, Honor"
         }
     }
@@ -478,7 +482,7 @@ enum HeadsetBrandDetector {
     /// which cached SDP records to check. Add a new brand's here too.
     static var knownServiceUUIDs: [String] {
         sonyServiceUUIDs + OPPOProtocol.vendorServiceUUIDs + [NothingProtocol.serviceUUID]
-            + [BoseProtocol.vendorServiceUUID, SamsungProtocol.serviceUUID]
+            + [BoseProtocol.vendorServiceUUID, SamsungProtocol.serviceUUID, XiaomiProtocol.serviceUUID]
     }
 
     static func detect(_ device: HeadsetDeviceInfo) -> Match? {
@@ -504,6 +508,9 @@ enum HeadsetBrandDetector {
         if let uuid = SamsungProtocol.detectionEvidence(in: uuids) {
             return Match(brand: .samsung, evidence: .serviceUUID(uuid))
         }
+        if uuids.contains(XiaomiProtocol.serviceUUID) {
+            return Match(brand: .xiaomi, evidence: .serviceUUID(XiaomiProtocol.serviceUUID))
+        }
         for company in device.bleCompanyIdentifiers where OPPOProtocol.bleCompanyIdentifiers.contains(company) {
             return Match(brand: .oppoFamily, evidence: .bleCompanyIdentifier(company))
         }
@@ -526,6 +533,9 @@ enum HeadsetBrandDetector {
         }
         if SamsungProtocol.nameLooksLikeGalaxyBuds(device.name), !uuids.contains(SamsungProtocol.legacyServiceUUID) {
             return Match(brand: .samsung, evidence: .name)
+        }
+        if XiaomiProtocol.nameLooksLikeFamily(device.name) {
+            return Match(brand: .xiaomi, evidence: .name)
         }
         // Huawei lists no service of its own (its protocol runs on plain
         // SPP), so its names count only for an audio device.

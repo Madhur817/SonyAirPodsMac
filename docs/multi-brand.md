@@ -2,7 +2,7 @@
 
 OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`), the Bose driver (`Brands/Bose/`), the Samsung Galaxy Buds driver (`Brands/Samsung/`) and the Huawei / Honor driver (`Brands/Huawei/`) for headphones the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore, Bose, Samsung and Huawei drivers haven't been tried on real headphones yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`), the Bose driver (`Brands/Bose/`), the Samsung Galaxy Buds driver (`Brands/Samsung/`), the Xiaomi / Redmi driver (`Brands/Xiaomi/`) and the Huawei / Honor driver (`Brands/Huawei/`) for headphones the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore, Bose, Samsung, Xiaomi and Huawei drivers haven't been tried on real headphones yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
@@ -11,7 +11,8 @@ OpenSoundLink started with Sony's MDR protocol. This document covers what public
 | 1c | The Soundcore core with tests ([section 1c](#1c-research-anker-soundcore)) | done |
 | 1d | The Samsung Galaxy Buds driver with tests, wired in ([section 1d](#1d-research-samsung-galaxy-buds)) | done |
 | 1e | The Bose core with tests, wired into the app ([section 1e](#1e-research-bose)) | done |
-| 1f | The Huawei / Honor driver with tests, wired into the app ([section 1f](#1f-research-huawei-and-honor)) | done |
+| 1f | The Xiaomi / Redmi driver with tests, wired in ([section 1f](#1f-research-xiaomi-and-redmi)) | done |
+| 1g | The Huawei / Honor driver with tests, wired in ([section 1g](#1g-research-huawei-and-honor)) | done |
 | 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO, Nothing and Soundcore drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
@@ -67,11 +68,12 @@ AA <TotalLen> <Slice> 00 [<Fsn>] <Cmd u16 LE> <Seq> <PayLen u16 LE> <Payload>
 | Noise control get | `010C 01 01` | `810C 00 01 01 <mask LE>`; push `0204 03 01 01 <mask>` |
 | Noise control set | `0404 01 01 <mask LE>` (one bit, fewest bytes) | `8404 <status>`; `0E` = no bud in an ear |
 | EQ preset get / set | `010F` / `0406 <id>` | `810F 00 <id>`; the buds send `0504 <id>` on a change. An id outside the model's table is logged; a model with no table but bitmap bit 10 gets one read, only for that log |
+| Gesture table get / set | `0108` / `0401 <count> (<dev> <button> <act> <fn>)…` | `8108 00 <count> <entries>`; `8401 <status>` (`00` accepted, not proof: the table is read back 600 ms later). Bitmap bit 3 gates both |
 | Feature switches get / set | `010D <count> <ids>` / `0403 <id> <01\|00>` | `810D 00 <count> (<id> <value>)…` lists only the ids the buds have; `8403 <status>` (`01` no such id, `02` refused now); changes arrive as `0503 <count> (<id> <value>)…` or, for game mode, push `05 <state>`. Bitmap bit 7 gates `0403` |
 | Firmware | `0105` | `8105 00 <count> "1,2,138,2,2,138,…"` → `138.138.105` |
 | Buds' requests | `0500` time, `050C`, `051C`, `051D`, push `F2` | Answered as documented. Without the time answer, the Nord Buds 3 Pro reset the link 3–5 s after connecting |
 
-Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ, and `010D 02 05 06` on models with low latency. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
+Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ, `010D 02 05 06` (or `28`) on models with low latency, and `0108` on models with touch controls. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
 
 ### Model differences (the hard part)
 
@@ -87,9 +89,47 @@ The table holds 41 entries (40 models; the realme Buds T100 has two product ids)
 
 **realme (added for 1.3.0).** Every realme entry comes from QuickBuds' `models.json` (checked 2026-12-15), which was built from realme Link 5.8.811's per-model configuration. Its `ancModes` slots are the bits above (mode 1 Off, 2 Transparency, 3 Light, 8 Medium, 4 Deep, 5 noise cancelling, 7 Smart), and its realme `eqPresets` (types 101-104) are `0406` ids 0 Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. Those four presets are on every realme model in the table that has an EQ: the 21 above with noise control (all but the Buds Air Pro), plus the T200 Lite, Wireless 3 Neo, Wireless 6 Neo, Wireless 6, Air 3S, Clip and TechLife Buds: 28 in all. The entries that were already in the table (Air7 Pro, Air 5 Pro, T310, T300, T200) match the list; none changed.
 
-**Low latency (game mode)**, switch `06`: offered on the realme models whose owners confirmed it in QuickBuds' list (`confirmed: game`, and `06` in the model's status query): T110, T100, T200, T200x, T200 Lite, T300, T310, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Wireless 3 and Wireless 5 ANC. The row appears once `810D` lists `06`. A write is read back 1 s after the buds accept it (they apply it about 1 s after the ack, and the T110, T300 and T310 don't push it). OnePlus and OPPO models don't get it in this release: some use `28` instead (bitmap `0423`).
+**Low latency (game mode)**: offered on the models whose owners confirmed it in QuickBuds' list (`confirmed: game`). On realme (1.3.0, with `06` in the model's status query): T110, T100, T200, T200x, T200 Lite, T300, T310, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Wireless 3 and Wireless 5 ANC. On OnePlus and OPPO (1.4.0): Buds 4, Nord Buds 3 Pro, Buds Z2 and Enco Buds2; the other OnePlus / OPPO entries (Buds Pro, Buds, Buds Z, Enco X) have no confirmation and don't get it. The switch id follows QuickBuds' `RowRules.gameModeId`: a model's captured `gameId` (none of ours has one), else `28` when the bitmap has `0x0423` (bit 49), else `06`. The Buds 4's captured bitmap has no `0x0423`, so it uses `06`; for the other three the bitmap decides at connect. The session asks `010D 02 05 <id>`, and the row appears once the reply lists that id. A write is read back 1 s after the buds accept it (they apply it about 1 s after the ack, and the T110, T300 and T310 don't push it); push `05` and `0503` reports follow the same id. Caveat from QuickBuds §16: on the Buds Pro 3 and Nord Buds 4 Pro (not in our table) a `28` write can be acked and still read back `0`, and is refused while no device is audio-connected.
 
-**realme Buds T110 (`062812`).** Battery, wearing, firmware and low latency. The T110 answers with its own Seq; the session matches replies on the command. realme Link shows three EQ presets on it (Bass Boost+, Balanced, Bright), but no source has their `0406` ids: QuickBuds lists the T110 and T01 as "three other presets with unknown ids, no EQ until a capture". So the T110 has no EQ control yet, and the driver logs the id it reads (section 5 says how to send it). Touch controls (`0108` / `0401`; QuickBuds has the T110's rows) are not in this driver yet.
+**Touch controls (1.4.0).** Ported from QuickBuds (GPL-3.0): the `fn` bytes and `options` support bits from `GestureConfig.kt`, the per-model rows from `models.json` (`gestures`, `bothHold`, `oneButton`, `oldTrackBytes`), the read and write from `OPPO-PROTOCOL.md` §15 and §21.4. The Controls page shows one menu per gesture and bud, offering only the actions that model's `options` mask allows, under realme Link's / HeyMelody's names:
+
+| Bit | Action | `fn` | Bit | Action | `fn` |
+|---|---|---|---|---|---|
+| 512 | No action | `00` | 16 | Volume down | `0C` |
+| 4 | Play/Pause | `01` | 1024 | Volume control (slide) | `07` |
+| 32 | Previous track | `05` (`04` with `oldTrackBytes`) | 2048 | Switch track (slide) | `0A` |
+| 64 | Next track | `06` (`05` with `oldTrackBytes`) | 4096 | Switch devices | `0D` |
+| 1 | Voice assistant | `03` | 8192 | Game mode | `11` |
+| 8 | Volume up | `0B` | | | |
+
+The `fn` values `00 01 03 05 06 07 08 0A 0B 0C 11` are captured on Buds 4 (`8108` diffs after rebinding in HeyMelody); `0D` and the old track bytes are HeyMelody's own map. Gesture codes: 1-6 are `act` 1-6 (single, double, triple tap, hold, slide, extra-long hold), 16-18 the stem-press forms of 1-3.
+
+- **Read:** `0108` after the handshake, on models with rows and bitmap bit 3. A row appears only for a gesture and bud the table holds. A function the model's menu doesn't offer (set in the phone app) shows as "Other" and is never written.
+- **Write:** a bud's gesture goes back as the whole table with that bud's slots for that `act` changed in every button group but on-call (`06`): slide can sit in two groups (QuickBuds §15). Holding both buds is one entry, `0401 01 04 01 04 <fn>`, game mode or nothing. Neckbands (`oneButton`) have one button, written as the left bud. A second change builds on the first before its read-back.
+- **Read-back:** 600 ms after the ack (QuickBuds waits the same). A refusal (status ≠ `00`; the buds stop at the first refused entry with `02`) puts the menus back to the last read and says so; a function accepted but not kept (Buds 4 store an unsupported `fn` as none) shows what the buds have, with an error. A change not confirmed when the channel closes is sent again after the next connection's table read. A change made on the phone shows at the next read (connect or refresh).
+- **T110 (own Seq):** replies are matched on the command, so the read, the write and the read-back work with its own Seq (tested with a fake that answers with its own Seq). QuickBuds report #151 shows its commands: `0105`-`0108`, `0401`, `0403`, `0406`, `0407`, `0416`, `010D`, `010F`, no `0109` / `0205` / `010C`.
+
+| Model | Gestures (per bud unless noted) | Actions |
+|---|---|---|
+| realme Buds T110, T200 Lite, Air 3S | Double tap, triple tap, hold; hold both earbuds | 637 each: No action, Play/Pause, Previous, Next, Voice assistant, Volume up / down. Hold both: No action, Game mode |
+| realme Buds T200x | Double tap, triple tap; hold both earbuds | 637; 8829 (581 + volume up, game mode) |
+| realme Buds Air7 Pro, Air8 Pro | Double tap, triple tap | 581 (No action, Play/Pause, Next, Voice assistant); 8801 (+ Game mode) |
+| realme Buds Air 5 Pro, T310, T200, T500, T500 Pro (and HP Edition, TechLife), Air6 Pro, Air7, Air8, N1, Clip, TechLife Buds | Double tap, triple tap | 581; 8825 (+ Volume up / down, Game mode) |
+| realme Buds T300, Air 5, Air6, N1 Pro | Double tap, triple tap | 581; 12921 (8825 + Switch devices) |
+| realme Buds Wireless 3 Neo, 5 ANC, 6 Neo, 6, 6 ANC | One button: single, double, triple press, hold | 8805 each (No action, Play/Pause, Next, Voice assistant, Game mode) |
+| OnePlus Buds 4 | Single tap, double tap, triple tap, slide | 516; 8807; 3154531 (AI bits dropped); 3584 (No action, Volume control, Switch track) |
+| OnePlus Nord Buds 3 Pro | Single, double, triple tap, extra-long hold | 516; 8807; 8803; 536 (No action, Volume up / down) |
+| OnePlus Buds Z2 | Single, double, triple tap, extra-long hold | 612; 613; 613; 4608 (No action, Switch devices) |
+| OnePlus Buds Pro | Triple tap | 33 (Voice assistant, Previous) |
+| OnePlus Buds, Buds Z | Double tap | 101 (Play/Pause, Previous, Next, Voice assistant; old track bytes) |
+| OPPO Enco X | Double, triple tap, slide, extra-long hold | 612; 515; 3584; 4608 |
+| OPPO Enco Buds2 | Single, double, triple tap, hold | 516; 8805; 8801; 536 |
+
+Only the T110, T200x, T300, T310, T200, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Air 3S, T200 Lite, Clip, Wireless 5 ANC, Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X and Enco Buds2 have `confirmed: gestures` from an owner; the Air7 Pro's owner confirmed the realme writes, and the Buds 4's are captured. The rest come from the vendor apps' menus.
+
+**Touch controls left out (need a capture or more work):** the noise-control hold (gesture codes 11 / 20 / 27 on Buds 4, Nord Buds 3 Pro, Buds Z2, Buds Pro, Enco X and every realme model with `holdMask`): binding it is `fn 08`, but which modes it cycles is a separate mask (`0404 02 <kind> <mask>`, read `010C 02 01`) in each model's noise slots, and the per-bud hold choices; on-call gestures (`btn 06`); the realme Buds Air Pro (`200006`), whose table needs a special read payload and is sparse; options outside the bits above (AI summary and translation, favourite music, zen mode, collect music), "Open app" (a phone-side feature), and volume on the noise-cycle hold, which QuickBuds marks as not offered (T500, Air8, T200x). The OnePlus Buds Pro rows 14 / 15 are text only. The realme Buds Q2s, T100, Wireless 3 and T01 have no rows in the list.
+
+**realme Buds T110 (`062812`).** Battery, firmware, low latency and, from 1.4.0, touch controls: double tap, triple tap and hold on each bud (No action, Play/Pause, Previous track, Next track, Voice assistant, Volume up, Volume down) and holding both earbuds (No action or Game mode), from QuickBuds' `models.json` (`options` 637, `bothHold`; its owners confirmed gestures). Its bitmap (QuickBuds report #151) has no wearing command, so wearing status stays hidden. The T110 answers with its own Seq; the session matches replies on the command. realme Link shows three EQ presets on it (Bass Boost+, Balanced, Bright), but no source has their `0406` ids: QuickBuds lists the T110 and T01 as "three other presets with unknown ids, no EQ until a capture". So the T110 has no EQ control yet, and the driver logs the id it reads (section 5 says how to send it).
 
 **Need a capture (left out):** the T110 and T01 EQ ids; noise and EQ on the realme Buds Q2s, Air 3, Air 3 Neo, T01 and the older Air / Air 2 / Wireless 2 models (no `ancModes` or `eqPresets` in the list); low latency on models without an owner's confirmation (N1, N1 Pro, Air 5 Pro, Wireless 6 family, Clip, TechLife Buds, Buds Air Pro).
 
@@ -97,7 +137,7 @@ Phase 2 can import QuickBuds' full model list, which is GPL-3.0 and so licence-c
 
 ### Not in phase 1
 
-Gestures (`0108` / `0401`), switches other than low latency (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
+The noise-control hold and on-call gestures (single-choice gestures arrived in 1.4.0), switches other than low latency (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
 
 ---
 
@@ -449,7 +489,103 @@ No `HeadsetDriver` capability fields were added: the brand case `.bose`, the ven
 - The QC Ultra generation's live CNC level and spatial audio (`1F 0A`), editing user modes (`1F 06` writes; the read and write layouts differ), wind block, auto-CNC, buttons (`01 09`), multipoint (`01 0A`), sidetone (`01 0B`), auto play/pause (`01 18`), the paired-device list (`04 04`, `04 05`), volume and now playing (`05 05`, `05 06`), the NC 700's CNC presets (`01 0F`), the QC35's wind level, voice prompts and auto-off on newer models (their records differ from the QC35's), and charging state (not in the battery record).
 - Anything behind refusal `18`, and BLE (the `FEBE` GATT service).
 
-## 1f. Research: Huawei and Honor
+## 1f. Research: Xiaomi and Redmi
+
+Xiaomi's and Redmi's earbuds of the last few years speak one RFCOMM protocol, the one Xiaomi's earphone app uses (a derivative of JieLi's RCSP, which the vendor SDK is built on). Sources give exact bytes for four models, so there is a driver: `OpenSoundLink/Brands/Xiaomi/`, wired into the app like the others.
+
+### Sources
+
+All checked on 2026-12-17 from GitHub (Codeberg and gadgetbridge.org were not reachable from the research machine, so Gadgetbridge's newer `redmibuds` package and wiki were not read).
+
+| Letter | Source | Licence | What it gives |
+|---|---|---|---|
+| G | [Gadgetbridge](https://github.com/Freeyourgadget/Gadgetbridge) `service/devices/redmibuds5pro/`, `devices/xiaomi/redmibuds5pro/`, the `redmi_buds_5_pro` settings XML and arrays (GitHub mirror, snapshot of 2024-12-22) | AGPL-3.0, documentation only | A working driver for the **Redmi Buds 5 Pro**: framing, the authentication, opcodes, battery, noise modes with ANC and transparency levels, EQ presets, adaptive ANC, adaptive sound, auto-answer, dual connection, in-ear detection, gestures, custom EQ |
+| C | [redmi-buds-linux](https://github.com/creeperkafasi/redmi-buds-linux) `PROTOCOL.md`, `src/auth.rs`, `src/settings.rs`, `tests/vectors.txt` (commit of 2026-11-02) | MIT | From the earphone app (1.38.0i) and an HCI capture of the official app with a **Redmi Buds 6 Play** and a **6 Lite**: framing, flags, status codes, the authentication recovered from the vendor library (3 recorded challenge/response pairs and 1000 vectors), the attribute and config lists, battery, the noise-mode write, EQ ids per model from Xiaomi's product catalogue, and which writes the firmware stores but ignores |
+| K | [redmibuds-app](https://github.com/clsasa1/redmibuds-app) `docs/PROTOCOL.md` (commit of 2026-10-23) | AGPL-3.0, documentation only | Three HCI captures of the vendor app with a **Redmi Buds 8 Pro** (firmware 1.2.3.6 and 1.2.3.7), with verbatim frames: RFCOMM channel 28 on `FD2D`, the whole handshake both ways (2 recorded challenge/response pairs), device and run info, every noise, EQ and switch write the vendor app made, and the notifications |
+
+Also read, not relied on: [omipods](https://github.com/felipeoliboni/omipods) (AGPL-3.0; a Redmi Buds 6 Lite owner's port of G, battery and the noise switch, but its notes say the noise bytes looked swapped on that unit); [XiaomayEarbudsWin](https://github.com/Apechi/XiaomayEarbudsWin) `docs/PROTOCOL.md` (MIT; a summary of Gadgetbridge's newer `redmibuds` package, whose per-model feature table is marked "to be confirmed"); T0F1Q2007's Redmi Buds 8 Pro notes (no licence; names the 8 Pro's ANC levels differently from K); xearbudsd's notes (no licence; Xiaomi Buds 3, from the app's code); and xiaomi-earbuds (MIT), whose opcode table doesn't match any capture.
+
+No code was copied: the driver is written from the byte layouts. Every frame K quotes that the driver sends is a unit test, byte for byte. The authentication is checked against the 5 challenge/response pairs recorded from real buds and against C's vectors.
+
+### Transport
+
+- **Bluetooth Classic RFCOMM** on the "MIWEAR" service, UUID `0000FD2D-0000-1000-8000-00805F9B34FB` (`0xFD2D` is Xiaomi's SIG-assigned 16-bit UUID) (G C K). Its channel differs by model (6 on the 6 Play, 29 on the 6 Lite, 28 on the 8 Pro: C K), so the transport finds it through SDP. The buds also offer plain SPP channels, which are not the control channel (C).
+- The vendor app does not use BLE for these settings (K saw no ATT traffic). BLE GATT `FD2D` / `AF00` exists for Fast Pair–style pop-ups and BLE-only buds.
+- The buds serve the control channel only to a host they are connected to; with the phone app open, it may be busy (C).
+- **Detection:** the `FD2D` service in the cached SDP records, else a name containing "Redmi Buds" or "Xiaomi Buds", for an audio device. Plain SPP is never evidence. Both rules come after every other brand's (Sony first), so no device that matched before matches differently now.
+
+### Framing
+
+```
+FE DC BA <type> <opcode> <len u16 BE> [<status>] <seq> <payload> EF
+```
+
+- No checksum, no escaping. `len` counts status, seq and payload (G C K). Several frames can arrive in one read (G); the parser waits for whole frames and resyncs on a bad length or trailer.
+- `type`: bit 7 = a command (no status byte), bit 6 = expects a response, bits 0–2 = an app id (C). Seen: `C4` our request (app 4, as G and the vendor app in K send), `C0` the buds' request, `C7` the buds' notification, `04` a response (G K). G tells responses apart by bit 6, C by bit 7; they agree on every type seen.
+- `seq`: each side counts its own requests; a response repeats the request's (K). The vendor app starts anywhere (K).
+- `status`: 0 ok, 1 failed, 2 unknown command, 3 busy, 4 no resource, 7 parameter error, 9 not supported (C).
+- Every notification (`C7`) is acknowledged with an empty response: same opcode and sequence, `04 <op> 00 02 00 <seq>` (G K).
+
+### Authentication
+
+Both sides challenge each other once per connection (G C K; K shows the whole exchange):
+
+```
+→ C4 50  01 <challenge 16>         ← 04 50  00 <seq> 01 <F(challenge) 16>
+→ C4 51  01 00                     ← 04 51  00 <seq> 01
+← C0 50  01 <challenge 16>         → 04 50  00 <seq> 01 <F(challenge) 16>
+← C0 51  01 00                     → 04 51  00 <seq> 01
+```
+
+`F` has no secret: it is the Bluetooth SAFER+ round function (E1 / Ar′ style, 8 rounds, 128-bit key) keyed with the challenge (last byte XOR 6) and encrypting the constant `11 22 33 33 22 11 11 22 33 33 22 11 11 22 33 33` (G, C, which found the same function in the vendor library). G doesn't check the buds' answer; the driver checks it and only logs a mismatch. If the buds don't challenge back (C says they may not), the handshake completes 1.5 s after our confirmation is answered.
+
+### Commands the driver uses
+
+| Function | Phone → buds | Buds → phone | Sources |
+|---|---|---|---|
+| Device info | `02 FF FF FF FF` | attributes `<len> <type> <value>`: `01` firmware (2 × u16, nibbles: `12 36` = 1.2.3.6), `03` VID/PID (`2717` = Xiaomi), `07` left, right, case | G C K |
+| Run info | `09 FF FF FF FF` | attributes: `09` noise mode, `0A` in-ear detection (00 = on) | G K |
+| Noise mode | `08 02 04 <00 off, 01 noise cancelling, 02 transparency>` | response; `C7 0E 02 04 <mode>` on changes | G C K |
+| Noise level | `F2 04 00 0B <mode> <level>` | `C7 F4 04 00 0B <mode> <level>` | G C K |
+| In-ear detection | `08 02 06 <00 on, 01 off>` | run info `0A` | G K |
+| Read settings | `F3 <id u16>…` | configs `<len> <id u16> <value>` (and a long form `FF <id u16> <len u16> <value>`) | G C K |
+| Write a setting | `F2 <len> <id u16> <value>` | response, often `C7 F4` with the value | G C K |
+| Batteries | — | `C7 0E 04 00 <L> <R> <case>` | G K |
+
+Batteries: level `& 7F`, bit 7 = charging, `FF` = not known (the case reports `FF` once the buds are out of it: C). Config ids: `03` auto-answer, `04` dual connection, `07` EQ preset, `0B` noise level, `25` adaptive ANC, `29` adaptive sound (G K). The noise mode must be written with `08`: writing config `0B` alone is stored and reported back but doesn't switch the sound (C), and the firmware resets the level on a mode change (C), so a level is written after the mode.
+
+After the handshake the driver reads device info, run info and the model's settings, then sends queued changes. One request is in flight at a time, resent after 1 s at most twice. Writes are read back, because the firmware answers `ok` to writes it then ignores (C). A noise report that arrives while a noise change is on its way is held back, as in the other drivers. The batteries are re-read every 5 minutes, which also keeps the channel from idling; the buds push changes anyway.
+
+### Model differences
+
+The buds don't describe what they have: the vendor app gets each model's features from Xiaomi's servers, and the firmware accepts writes to settings it doesn't have (C). So the controls come from a table (`XiaomiModelCatalog`), keyed by the PID the buds report where a source gives it, else by the longest model name the Bluetooth name contains. A model not in the table gets battery and firmware only.
+
+| Model | PID | Noise control | Levels | EQ presets (ids) | Switches | Evidence |
+|---|---|---|---|---|---|---|
+| Redmi Buds 5 Pro | not in a source | off, noise cancelling, transparency | ANC: Balanced 0 → medium, Light 1, Deep 2; transparency style: Regular 0, Enhance Voices 1, Enhance Ambient Sounds 2 | Standard 0, Enhance Treble 6, Enhance Bass 5, Enhance Voice 1 | adaptive ANC, adaptive sound, auto-answer, dual connection, in-ear detection | G |
+| Redmi Buds 8 Pro | `50E3` | off, noise cancelling, transparency | — | Standard 0, Enhance Voice 1, Enhance Bass 5, Enhance Treble 6 | adaptive sound, auto-answer, dual connection, in-ear detection | K (every write captured) |
+| Redmi Buds 6 Play | `509B` | none | — | Balanced 0, Enhance Treble 6, Enhance Bass 5, Enhance Voice 1, Boost Volume 7 | — | C (tested by ear) |
+| Redmi Buds 6 Active | not in a source | none | — | as the 6 Play | — | C (Xiaomi's catalogue) |
+
+- Id 10 is the custom curve on the 5 Pro and 8 Pro; it shows as "Custom".
+- The 8 Pro's levels are left out: K's capture has a depth slider of `00`–`13`, and T0F1Q2007's notes name four depths `00`–`03` differently. Its transparency levels are named in opposite orders by the two.
+- **Wearing status** is left out on every model: config `0C` carries in-ear and in-case bits (G, K), but G and K lay the bits out differently and neither is sure. Needs a capture with the buds taken out one at a time.
+
+**Candidates** (same protocol, but not enough per-model evidence):
+
+- Redmi Buds 6 Lite: C confirms battery and the noise-mode write (and a 0–2 level without names), but omipods reports transparency and noise cancelling swapped on its unit. Battery only until a capture settles it.
+- Redmi Buds 6, 6 Pro, Xiaomi Buds 5 and later, Redmi Buds 8 / 8 Active / 8 Lite: Gadgetbridge's newer `redmibuds` package covers several of them, but it couldn't be read from here; XiaomayEarbudsWin's table of them is unconfirmed. Battery only.
+- Redmi Buds 3 Pro, 4 Active, 8 Active: omipods says Gadgetbridge drives them with a different internal protocol. If they don't answer the handshake, the app says so and shows nothing else.
+
+### Not in this driver
+
+Gestures (`02`, `0A`) and the long-press noise cycle, custom EQ (`37`), find my earbuds (`09`), the time sync (`28`), low latency (`2F`), spatial audio, the fit test, firmware update and serial number. Gestures, the noise cycle, find and the time sync are in K's captures and G, and could be added the same way: a payload, a decoder, a test and a session intent.
+
+`HeadsetDriver.swift` gained only the `.xiaomi` brand case, `FD2D` in `knownServiceUUIDs` and the two detection rules. Extras are `xiaomi.*` settings: the transparency style (Sound), adaptive ANC and adaptive sound (Sound), auto-answer (Voice), dual connection (My Device), in-ear detection (Controls).
+
+---
+
+## 1g. Research: Huawei and Honor
 
 Huawei's FreeBuds, FreeClip and FreeLace and Honor's Earbuds speak one protocol over Bluetooth Classic RFCOMM: TLV parameters in a small frame with a CRC. Models differ in which commands they answer, not in the layout, so the driver is one session with a per-model list of features.
 
@@ -562,8 +698,8 @@ Survey of open-source work, checked by cloning each project and reading its lice
 | **Samsung Galaxy Buds** (core done, [1d](#1d-research-samsung-galaxy-buds)) | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
 | **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (22 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0); ear (web) (AGPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 fsn payload [crc16]`, all LE; CRC-16/MODBUS when control bit `0x20` is set (verified: [section 1b](#1b-research-nothing-and-cmf)) | Battery, ANC levels / adaptive / transparency, in-ear, EQ | IOBluetooth. Easy; core done |
 | **Anker Soundcore** (core done, [1c](#1c-research-anker-soundcore)) | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8`; the length counts the whole frame | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
-| **Huawei / Honor FreeBuds** (driver done, [1f](#1f-research-huawei-and-honor)) | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16BE` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
-| **Xiaomi / Redmi Buds** | Gadgetbridge (Redmi Buds 5 Pro); BudsLink; redmi-buds-linux, MibudsControllerforLinux (MIT) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [00] seq payload EF`; **a challenge-response authentication with a custom cipher comes first** | Battery, ANC modes and strength, EQ | IOBluetooth. Medium (re-implement the auth from GPL/MIT sources) |
+| **Huawei / Honor FreeBuds** (driver done, [1g](#1g-research-huawei-and-honor)) | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16BE` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
+| **Xiaomi / Redmi Buds** (core done, [1f](#1f-research-xiaomi-and-redmi)) | Gadgetbridge (Redmi Buds 5 Pro, AGPL-3.0); redmi-buds-linux (MIT); redmibuds-app's 8 Pro captures (AGPL-3.0) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [status] seq payload EF`; a SAFER+ challenge-response with public constants comes first | Battery, ANC modes and levels, EQ presets, switches | IOBluetooth. Done |
 | **Bose** | [bosectl](https://github.com/aaronsb/bosectl) (MIT; already runs on macOS through IOBluetooth); based-connect (GPL-3.0, QC35 era); Gadgetbridge (QC35) | RFCOMM SPP / `00000000-DECA-FADE-DECA-DEAFDECACAFF`, channel 2 or 8 | BMAP `block func operator len payload`, no checksum | Battery, CNC 0–10 and modes, 3-band EQ, buttons, multipoint | IOBluetooth. Easy; proven on macOS |
 | **Sennheiser** | momentum4-control (MIT); BudsLink (MTW3/4, Momentum 4/5, Accentum) | RFCOMM `A2129FF3-081B-4C45-8AFE-469D9C4842EC` | Qualcomm GAIA v3 `FF 03 len16 vendor16 cmd16 payload` | ANC, transparency, adaptive, parametric EQ, bass boost | IOBluetooth. Medium (GAIA is shared with other Qualcomm brands) |
 | **JBL** | JblTray (MIT, Windows; Tune Flex 2 only) | **BLE GATT** service `65786365-6C70-6F69-6E74-2E636F6D0000` (`…0002` write, `…0001` notify) | `AA cmd len payload` | Battery, ANC / Ambient / TalkThru, ANC level, find | CoreBluetooth. Hard: one model verified, and macOS hides BLE addresses, so the BLE side is matched to the Classic device by name |
@@ -578,7 +714,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 1. OPPO / OnePlus / realme: core done (phase 1).
 2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models. Nothing / CMF: core done (phase 1b); Soundcore: core done (phase 1c).
 3. Samsung Galaxy Buds and Bose: RFCOMM, well documented; Bose is already proven on macOS.
-4. Huawei / Honor (driver done, phase 1f), Sennheiser (GAIA), Xiaomi / Redmi (authentication).
+4. Huawei / Honor, Sennheiser (GAIA), Xiaomi / Redmi (authentication). Xiaomi / Redmi: core done (1f). Huawei / Honor: driver done (1g).
 5. JBL: needs the BLE transport.
 6. Jabra and Marshall: wait for public protocol work.
 
@@ -645,7 +781,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
 3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
 
-Plain SPP is never evidence on its own (Bose runs BMAP on SPP, but is recognised by its vendor UUID or its name; Huawei runs on SPP and has no vendor UUID, so only its names on an audio device count). The detector covers Sony, the OPPO family, Nothing / CMF, Soundcore, Bose, Samsung and Huawei / Honor, in that order; each new driver adds its rule and a test.
+Plain SPP is never evidence on its own (Bose runs BMAP on SPP, but is recognised by its vendor UUID or its name; Huawei runs on SPP and has no vendor UUID, so only its names on an audio device count). The detector covers Sony, the OPPO family, Nothing / CMF, Soundcore, Bose, Samsung, Xiaomi / Redmi and Huawei / Honor, in that order; each new driver adds its rule and a test.
 
 ### File layout
 
@@ -660,14 +796,17 @@ OpenSoundLink/Brands/
 │             SoundcoreModels.swift (per-model state layouts), SoundcoreDeviceSession.swift (the driver)
 ├── Bose/     BoseProtocol.swift, BoseCommands.swift, BoseModels.swift, BoseDeviceSession.swift
 ├── Samsung/  SamsungProtocol.swift, SamsungCommands.swift, SamsungModels.swift, SamsungDeviceSession.swift
+├── Xiaomi/   XiaomiProtocol.swift, XiaomiAuthentication.swift, XiaomiCommands.swift, XiaomiModels.swift,
+│             XiaomiDeviceSession.swift
 ├── Huawei/   HuaweiProtocol.swift, HuaweiCommands.swift, HuaweiModels.swift, HuaweiDeviceSession.swift
 └── Sony/     SonyDeviceSession.swift (+HeadsetDriver), SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift,
               SonyCommandDefinitions.swift
-Tests/HeadsetCoreTests/   OPPO, Nothing, Soundcore, Bose, Samsung and Huawei payload, model and session tests,
-                          FakeOPPOBuds, FakeNothingBuds, FakeSoundcoreBuds, FakeBoseHeadset, FakeGalaxyBuds, FakeHuaweiBuds
+Tests/HeadsetCoreTests/   OPPO, Nothing, Soundcore, Bose, Samsung, Xiaomi and Huawei payload, model and session tests,
+                          FakeOPPOBuds, FakeNothingBuds, FakeSoundcoreBuds, FakeBoseHeadset, FakeGalaxyBuds, FakeXiaomiBuds,
+                          FakeHuaweiBuds
 ```
 
-`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO`, `Nothing`, `Soundcore`, `Bose`, `Samsung` and `Huawei` prefixes.
+`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO`, `Nothing`, `Soundcore`, `Bose`, `Samsung`, `Xiaomi` and `Huawei` prefixes.
 
 ---
 
@@ -731,7 +870,8 @@ The OPPO core is tested against a simulated pair built from the documented frame
 - Battery pushes, including the case with the lid open and closed (the case reports only with the lid open on Buds 4), and the 5-minute re-read.
 - Noise-control writes and read-back on each table entry other than the Buds 4 and Air7 Pro, whose owners already confirmed them upstream. The flat (Buds Z2 / Enco X) and Nord Buds 3 Pro layouts come only from the vendor model list.
 - EQ preset ids per model, and the `0x0504` change report.
-- Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports.
+- Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports. On the Buds 4, Nord Buds 3 Pro, Buds Z2 and Enco Buds2: which switch the bitmap picks (`06` or `28`) and that the read-back agrees.
+- Touch controls on each model with rows, the realme Buds T110 first: that `0108` lists every row (a row the table lacks stays hidden; the `gestures not in the buds' table` line names it), that the whole-table write is accepted and read back, that holding both buds is listed as its own `dev 04` entry, and that a neckband's button is the left bud's slots. The `gesture table:` line in Activity shows what the buds hold.
 - That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
 - Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
 
@@ -795,6 +935,16 @@ The Bose core is tested against a simulated headset built from the documented fr
 - Battery cells on earbuds: the QC Ultra Earbuds (2nd Gen) mapping, and which cells the QC Earbuds II and QC Earbuds report. Whether any model pushes battery changes, so the 60 s re-read could be longer.
 - The QC35's auto-off and voice-prompt writes, and whether the QC35 II accepts the same.
 - Multipoint: whether the Mac can hold the channel while a phone with the Bose app is connected (BoseBar reports the channel being busy then).
+
+### Xiaomi and Redmi
+
+- The connect path on macOS: that IOBluetooth finds the `FD2D` service (a 16-bit UUID) in the cached SDP records and opens its channel, on each table model.
+- The handshake: that the buds accept our challenge and confirm, whether they challenge back on every model (the session waits 1.5 s if not), and that our answer to theirs is accepted. A Redmi Buds 5 Pro owner's log is the first to get: its PID isn't in any source, and adding it would let a renamed pair be recognised.
+- Noise control on the 5 Pro (mode, then level) and the 8 Pro, and the read-back through run info `09`.
+- The 8 Pro's ANC depth and transparency levels: a capture with the vendor app stepping through each named level.
+- Wearing status: a capture of config `0C` notifications while taking each bud out and putting it back, and into the case.
+- The Redmi Buds 6 Lite's noise bytes (`01` noise cancelling, `02` transparency per redmi-buds-linux; swapped per omipods), and the EQ ids of the 6 Lite, 6 and 6 Pro.
+- Whether the Mac can hold the channel while a phone with the Xiaomi Earbuds app is connected.
 
 ### Huawei and Honor
 

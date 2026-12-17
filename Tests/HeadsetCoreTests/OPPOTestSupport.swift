@@ -80,6 +80,50 @@ final class FakeOPPOBuds: HeadsetTransport {
         /// After an accepted game-mode write, push `05 <state>` (most models;
         /// T110 / T300 / T310 don't).
         var pushesGameMode = false
+        /// The gesture table (`0x8108`), `[dev, button, act, fn]` each; nil =
+        /// never answers `0x0108`. Default: the Buds 4 capture (§15).
+        var gestureTable: [[UInt8]]? = FakeOPPOBuds.budsFourGestures
+        /// Status of a `0x0401` write (00 accepted; 02 = refused).
+        var gestureWriteStatus: UInt8 = 0x00
+        /// Functions the firmware lacks: accepted with 00 and stored as none
+        /// (Buds 4 firmware, §15).
+        var unsupportedGestureFunctions: Set<UInt8> = []
+    }
+
+    /// Buds 4 table [§15 CAPTURE]: left/01 `01:00 02:11 03:00 04:08 06:00 05:07`,
+    /// left/06 `02:00 03:00 06:00`, the same on the right without `02:11`.
+    static let budsFourGestures: [[UInt8]] = {
+        var table: [[UInt8]] = []
+        for dev: UInt8 in [1, 2] {
+            for (act, fn) in [(1, 0x00), (2, dev == 1 ? 0x11 : 0x00), (3, 0x00), (4, 0x08), (6, 0x00), (5, 0x07)] {
+                table.append([dev, 0x01, UInt8(act), UInt8(fn)])
+            }
+            for act: UInt8 in [2, 3, 6] { table.append([dev, 0x06, act, 0x00]) }
+        }
+        return table
+    }()
+
+    /// A realme table: double, triple tap and hold per bud (`dev` 1 / 2,
+    /// `btn 01`), and holding both buds (`04 01 04`). [§21.4]
+    static let realmeGestures: [[UInt8]] = [
+        [1, 1, 2, 0x01], [1, 1, 3, 0x06], [1, 1, 4, 0x0B],
+        [2, 1, 2, 0x01], [2, 1, 3, 0x05], [2, 1, 4, 0x0C],
+        [4, 1, 4, 0x00]
+    ]
+
+    /// realme Buds T110 as QuickBuds report #151 shows it: seqless replies,
+    /// commands 0105-0108, 0403 (bit 7), 0406 / 010F (bit 10), 0407, 0401 /
+    /// 0416 (bit 3); no wearing, no 0205, no noise control. Switches 05 06 28.
+    static func t110Config() -> Config {
+        var config = Config()
+        config.seqless = true
+        config.productIDBytes = [0x12, 0x28, 0x06]
+        config.bitmap = [0x8F, 0x0C]
+        config.offeredEvents = [0x01, 0x02, 0x05]
+        config.equalizerID = 0x02
+        config.features = [0x05: 0x00, 0x06: 0x00, 0x28: 0x00]
+        config.gestureTable = realmeGestures
+        return config
     }
 
     var config: Config
@@ -185,6 +229,19 @@ final class FakeOPPOBuds: HeadsetTransport {
         outbox.append(push([0x05, on ? 1 : 0]))
     }
 
+    /// Another app (the phone) rebinds a gesture while we're connected.
+    func rebindGesture(device: UInt8, action: UInt8, function: UInt8) {
+        guard var table = config.gestureTable else { return }
+        for i in table.indices where table[i][0] == device && table[i][2] == action && table[i][1] != 0x06 {
+            table[i][3] = function
+        }
+        config.gestureTable = table
+    }
+
+    func gestureFunction(device: UInt8, action: UInt8) -> UInt8? {
+        config.gestureTable?.first { $0[0] == device && $0[2] == action && $0[1] != 0x06 }?[3]
+    }
+
     func sentCommands() -> [UInt16] { received.map { $0.command } }
 
     func sent(_ command: UInt16) -> [OPPOFrame] { received.filter { $0.command == command } }
@@ -260,6 +317,23 @@ final class FakeOPPOBuds: HeadsetTransport {
             noiseMask = report
             reply(frame, [0x00])
             outbox.append(push([0x03, 0x01, 0x01] + le(report)))
+        case 0x0108:
+            guard let table = config.gestureTable else { return }
+            reply(frame, [0x00, UInt8(table.count)] + table.flatMap { $0 })
+        case 0x0401:
+            reply(frame, [config.gestureWriteStatus])
+            guard config.gestureWriteStatus == 0x00, var table = config.gestureTable,
+                  let count = frame.payload.first, frame.payload.count == 1 + 4 * Int(count) else { return }
+            for i in 0..<Int(count) {
+                var entry = Array(frame.payload[(1 + 4 * i)..<(5 + 4 * i)])
+                if config.unsupportedGestureFunctions.contains(entry[3]) { entry[3] = 0x00 }
+                if let index = table.firstIndex(where: { Array($0[0..<3]) == Array(entry[0..<3]) }) {
+                    table[index] = entry
+                } else {
+                    table.append(entry)
+                }
+            }
+            config.gestureTable = table
         case 0x0406:
             config.equalizerID = frame.payload.first ?? 0
             reply(frame, [0x00])
