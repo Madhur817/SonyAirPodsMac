@@ -9,8 +9,9 @@
 //  brand (`HeadsetBrandDetector`). docs/multi-brand.md explains the design.
 //
 //  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
-//  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose) and
-//  Samsung Galaxy Buds (Brands/Samsung) implement it; the app's
+//  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose),
+//  Samsung Galaxy Buds (Brands/Samsung) and Huawei / Honor (Brands/Huawei)
+//  implement it; the app's
 //  HeadsetController runs whichever the connected device needs.
 //
 //  Foundation-only: built by the `HeadsetCore` SwiftPM target and tested on
@@ -35,6 +36,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case bose
     /// Samsung Galaxy Buds.
     case samsung
+    /// Huawei FreeBuds / FreeClip / FreeLace and Honor Earbuds.
+    case huawei
 
     var displayName: String {
         switch self {
@@ -44,6 +47,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .nothing: return "Nothing, CMF"
         case .bose: return "Bose"
         case .samsung: return "Samsung"
+        case .huawei: return "Huawei, Honor"
         }
     }
 }
@@ -522,6 +526,11 @@ enum HeadsetBrandDetector {
         }
         if SamsungProtocol.nameLooksLikeGalaxyBuds(device.name), !uuids.contains(SamsungProtocol.legacyServiceUUID) {
             return Match(brand: .samsung, evidence: .name)
+        }
+        // Huawei lists no service of its own (its protocol runs on plain
+        // SPP), so its names count only for an audio device.
+        if device.isAudioDevice == true, HuaweiProtocol.nameLooksLikeHuawei(device.name) {
+            return Match(brand: .huawei, evidence: .name)
         }
         return nil
     }
