@@ -7,7 +7,8 @@
 //  event subscription, status reads, queued user intents (sent after the next
 //  handshake when the channel is closed), one request in flight with retries,
 //  answers to the buds' own requests, and the "ready" moment for the HUD.
-//  It also drives the low latency switch (`010D` / `0403` id 06, realme) and
+//  It also drives the low latency switch (`010D` / `0403`, id 06 or 28) and
+//  the touch controls (`0108` / `0401`, read back after each write), and
 //  logs, readably, the command bitmap, the offered events, the feature
 //  switches and any EQ id the model table lacks, so an owner's diagnostics
 //  can map a model (docs/multi-brand.md section 5).
@@ -30,6 +31,8 @@ enum OPPOIntent: Equatable {
     case setNoiseControl(HeadsetNoiseSelection)
     case setEqualizerPreset(UInt8)
     case setFeature(id: UInt8, on: Bool)
+    /// Bind gesture `action` on `device` (01 left, 02 right, 04 both buds).
+    case setGesture(device: UInt8, action: UInt8, function: UInt8)
     case refreshStatus
 
     /// Intents with the same key replace each other while queued.
@@ -38,6 +41,7 @@ enum OPPOIntent: Equatable {
         case .setNoiseControl: return "noise"
         case .setEqualizerPreset: return "equalizer"
         case .setFeature(let id, _): return String(format: "feature.%02X", id)
+        case .setGesture(let device, let action, _): return String(format: "gesture.%02X.%02X", device, action)
         case .refreshStatus: return "refresh"
         }
     }
@@ -71,6 +75,9 @@ final class OPPODeviceSession: HeadsetDriver {
         /// write: they apply it about 1 s after the ack, and a sooner read
         /// returns the old value. [§10, §16]
         var featureReadBackDelay: TimeInterval = 1.0
+        /// Read the gesture table back this long after a write is answered
+        /// (QuickBuds waits 600 ms). [§15]
+        var gestureReadBackDelay: TimeInterval = 0.6
 
         static var live: Timing {
             var timing = Timing()
@@ -145,6 +152,19 @@ final class OPPODeviceSession: HeadsetDriver {
     /// EQ ids already logged as unknown on this connection.
     private var loggedEqualizerIDs: Set<UInt8> = []
 
+    /// The gesture table as the buds last reported it on this connection.
+    private var gestureTableRead: [OPPOGestureEntry]?
+    /// The table with the changes sent since (a second change builds on the
+    /// first before its read-back arrives).
+    private var gestureTable: [OPPOGestureEntry]?
+    /// Gesture writes not yet answered: a table read meanwhile is older.
+    private var unansweredGestureWrites = 0
+    /// What the writes since the last read asked for, by (device, act), to
+    /// check the read-back against.
+    private var expectedGestures: [UInt16: UInt8] = [:]
+    /// Gesture changes waiting for this connection's first table read.
+    private var gestureChangesAwaitingTable: [OPPOIntent] = []
+
     private var replyTimer: HeadsetCancellable?
     private var settleTimer: HeadsetCancellable?
     private var readyTimer: HeadsetCancellable?
@@ -152,6 +172,7 @@ final class OPPODeviceSession: HeadsetDriver {
     private var openWatchdog: HeadsetCancellable?
     private var silentTimer: HeadsetCancellable?
     private var featureReadTimer: HeadsetCancellable?
+    private var gestureReadTimer: HeadsetCancellable?
 
     // MARK: Init
 
@@ -219,6 +240,13 @@ final class OPPODeviceSession: HeadsetDriver {
         if unansweredNoiseSets > 0, let current = snapshot.noiseControl?.current {
             enqueue(.setNoiseControl(current))
         }
+        // Gesture changes not yet read back are sent again once the next
+        // connection has read the table.
+        for (key, function) in expectedGestures.sorted(by: { $0.key < $1.key }) {
+            let change = OPPOIntent.setGesture(device: UInt8(key >> 8), action: UInt8(key & 0xFF), function: function)
+            gestureChangesAwaitingTable.removeAll { $0.coalescingKey == change.coalescingKey }
+            gestureChangesAwaitingTable.append(change)
+        }
         resetLink()
         snapshot.isChannelOpen = false
         snapshot.isHandshakeComplete = false
@@ -267,6 +295,10 @@ final class OPPODeviceSession: HeadsetDriver {
     }
 
     func set(settingID: String, value: HeadsetSettingValue) {
+        if let gesture = OPPOGestureSetting.parse(settingID) {
+            setGesture(device: gesture.device, action: gesture.action, value: value)
+            return
+        }
         guard settingID == OPPOSetting.lowLatency, case .toggle(let on) = value else {
             trace("user: setting \(settingID) not offered by this driver; ignored")
             return
@@ -276,10 +308,23 @@ final class OPPODeviceSession: HeadsetDriver {
             return
         }
         trace("user: low latency -> \(on ? "on" : "off")")
-        let id = OPPOFeature.lowLatency
+        let id = lowLatencyID
         if unansweredFeatureSets[id, default: 0] == 0 { featureBeforeSet[id] = featureValue(id) }
         if lowLatencyShown { showLowLatency(on) }
-        perform(.setFeature(id: OPPOFeature.lowLatency, on: on))
+        perform(.setFeature(id: id, on: on))
+    }
+
+    private func setGesture(device: UInt8, action: UInt8, value: HeadsetSettingValue) {
+        guard case .choice(let optionID, _) = value, let function = OPPOGestureSetting.function(optionID: optionID),
+              let layout = model?.gestures, let options = layout.options(device: device, action: action),
+              let chosen = layout.action(function: function, in: options) else {
+            trace("user: gesture \(OPPOGestureSetting.id(device: device, action: action)) -> \(value) "
+                  + "not offered by \(model?.name ?? "this model"); ignored")
+            return
+        }
+        trace(String(format: "user: gesture dev %02X act %02X -> %@ (fn %02X)", device, action, chosen.title, function))
+        updateGestureSetting(device: device, action: action, function: function)
+        perform(.setGesture(device: device, action: action, function: function))
     }
 
     /// Intents waiting for the channel (for tests and diagnostics).
@@ -319,17 +364,76 @@ final class OPPODeviceSession: HeadsetDriver {
                 return
             }
             request(OPPORequest.setEqualizerPreset(id))
-        case .setFeature(let id, let on):
+        case .setFeature(let asked, let on):
+            // A low latency change queued before the bitmap arrived takes the
+            // id the bitmap picks (06 or 28).
+            let lowLatencyIDs = [OPPOFeature.lowLatency, OPPOFeature.lowLatencyMain]
+            let id = lowLatencyIDs.contains(asked) ? lowLatencyID : asked
+            if id != asked, let before = featureBeforeSet.removeValue(forKey: asked) { featureBeforeSet[id] = before }
             guard allows(OPPOCommand.featureSet) else {
                 trace(String(format: "feature %02X: not in the buds' command list; not sent", id))
                 return
             }
             unansweredFeatureSets[id, default: 0] += 1
             request(OPPORequest.setFeature(id, on: on))
+        case .setGesture(let device, let action, let function):
+            sendGesture(device: device, action: action, function: function)
         case .refreshStatus:
             requestStatus()
         }
     }
+
+    /// A bud's gesture goes back as the whole table with that bud's slots for
+    /// the gesture changed (every button group but on-call); holding both
+    /// buds is its own one-entry write. Needs this connection's table. [§15, §21.4]
+    private func sendGesture(device: UInt8, action: UInt8, function: UInt8) {
+        guard allows(OPPOCommand.gestureSet) else {
+            trace("gestures: not in the buds' command list; not sent")
+            return
+        }
+        guard var table = gestureTable else {
+            gestureChangesAwaitingTable.removeAll {
+                $0.coalescingKey == OPPOIntent.setGesture(device: device, action: action, function: 0).coalescingKey
+            }
+            gestureChangesAwaitingTable.append(.setGesture(device: device, action: action, function: function))
+            trace("gesture change waits for the buds' gesture table")
+            return
+        }
+        let payload: (UInt16, [UInt8])
+        if device == OPPOGestureEntry.bothBuds {
+            let entry = OPPOGestureEntry(device: device, button: OPPOGestureEntry.mainButton,
+                                         action: action, function: function)
+            if let index = table.firstIndex(where: { Self.isSlot($0, device: device, action: action) }) {
+                table[index].function = function
+            } else {
+                table.append(entry)
+            }
+            payload = OPPORequest.setGestures([entry])
+        } else {
+            var hit = false
+            for index in table.indices where Self.isSlot(table[index], device: device, action: action) {
+                table[index].function = function
+                hit = true
+            }
+            guard hit else {
+                trace(String(format: "gesture dev %02X act %02X is not in the buds' table; not sent", device, action))
+                return
+            }
+            payload = OPPORequest.setGestures(table)
+        }
+        gestureTable = table
+        expectedGestures[Self.gestureKey(device: device, action: action)] = function
+        unansweredGestureWrites += 1
+        gestureReadTimer?.cancel()
+        request(payload)
+    }
+
+    /// A slot that holds gesture `action` of `device` (never the on-call group).
+    private static func isSlot(_ entry: OPPOGestureEntry, device: UInt8, action: UInt8) -> Bool {
+        entry.device == device && entry.action == action && entry.button != OPPOGestureEntry.onCallButton
+    }
+
+    private static func gestureKey(device: UInt8, action: UInt8) -> UInt16 { UInt16(device) << 8 | UInt16(action) }
 
     // MARK: Handshake and status
 
@@ -388,13 +492,26 @@ final class OPPODeviceSession: HeadsetDriver {
             request(OPPORequest.equalizer(), retries: 0)
         }
         if model?.hasLowLatency == true {
-            request(OPPORequest.features(Self.featureQueryIDs))
+            request(OPPORequest.features(featureQueryIDs))
         }
+        requestGestureTable()
     }
+
+    private func requestGestureTable() {
+        guard model?.gestures?.isEmpty == false else { return }
+        guard allows(OPPOCommand.gestureQuery) else {
+            trace("gestures: 0108 not in the buds' command list; touch controls stay hidden")
+            return
+        }
+        request(OPPORequest.gestures())
+    }
+
+    /// The low latency switch id for these buds (06, or 28 with `0x0423`).
+    var lowLatencyID: UInt8 { OPPOFeature.lowLatencyID(model: model, bitmap: bitmap) }
 
     /// The `0x010D` ids asked for: `05` first, as the vendor app does, then
     /// low latency. Short, as in QuickBuds' `statusQuery` for the T110. [§16]
-    static let featureQueryIDs: [UInt8] = [OPPOFeature.firstQueried, OPPOFeature.lowLatency]
+    var featureQueryIDs: [UInt8] { [OPPOFeature.firstQueried, lowLatencyID] }
 
     private func scheduleRefresh() {
         refreshTimer?.cancel()
@@ -537,10 +654,10 @@ final class OPPODeviceSession: HeadsetDriver {
                 snapshot.lastError = nil
             } else {
                 trace("feature switch refused, status \(status.map { String(format: "%02X", $0) } ?? "none")")
-                if id == OPPOFeature.lowLatency {
+                if id == lowLatencyID {
                     snapshot.lastError = "The earbuds refused the low latency change."
-                    if unansweredFeatureSets[OPPOFeature.lowLatency, default: 0] == 0,
-                       let previous = featureBeforeSet[OPPOFeature.lowLatency] {
+                    if unansweredFeatureSets[lowLatencyID, default: 0] == 0,
+                       let previous = featureBeforeSet[lowLatencyID] {
                         showLowLatency(previous)
                     }
                 }
@@ -562,6 +679,23 @@ final class OPPODeviceSession: HeadsetDriver {
         case OPPOCommand.equalizerSet:
             if OPPOReply.writeStatus(payload) != OPPOWriteStatus.accepted {
                 snapshot.lastError = "The earbuds refused the EQ change."
+            }
+        case OPPOCommand.gestureQuery:
+            if let table = OPPOReply.gestures(payload) {
+                trace(OPPODescribe.gestures(table))
+                apply(gestureTable: table)
+            } else {
+                trace("gesture table: empty reply " + Self.hex(payload))
+            }
+        case OPPOCommand.gestureSet:
+            unansweredGestureWrites = max(unansweredGestureWrites - 1, 0)
+            let status = OPPOReply.writeStatus(payload)
+            if status == OPPOWriteStatus.accepted {
+                snapshot.lastError = nil
+            } else {
+                trace("gesture change refused, status \(status.map { String(format: "%02X", $0) } ?? "none")")
+                snapshot.lastError = "The earbuds refused the touch control change."
+                if unansweredGestureWrites == 0 { revertGestures() }
             }
         default:
             break
@@ -593,7 +727,20 @@ final class OPPODeviceSession: HeadsetDriver {
             featureReadTimer?.cancel()
             featureReadTimer = scheduler.schedule(after: timing.featureReadBackDelay) { [weak self] in
                 guard let self = self, self.snapshot.isHandshakeComplete else { return }
-                self.request(OPPORequest.features(Self.featureQueryIDs))
+                self.request(OPPORequest.features(self.featureQueryIDs))
+            }
+        case OPPOCommand.gestureSet:
+            if reply == nil {
+                unansweredGestureWrites = max(unansweredGestureWrites - 1, 0)
+                trace("gesture change not answered; reading the table back")
+            }
+            // A wrong write fails silently: only a read proves it. [§15]
+            guard unansweredGestureWrites == 0 else { break }
+            gestureReadTimer?.cancel()
+            gestureReadTimer = scheduler.schedule(after: timing.gestureReadBackDelay) { [weak self] in
+                guard let self = self, self.snapshot.isChannelOpen else { return }
+                self.gestureReadTimer = nil
+                self.request(OPPORequest.gestures())
             }
         default:
             break
@@ -617,7 +764,7 @@ final class OPPODeviceSession: HeadsetDriver {
         case OPPOEvent.gameMode:
             if let on = OPPOReply.gameMode(push: body, productID: productID) {
                 trace("game mode pushed: \(on ? "on" : "off")")
-                apply(features: [(OPPOFeature.lowLatency, on ? 1 : 0)], listsAll: false)
+                apply(features: [(lowLatencyID, on ? 1 : 0)], listsAll: false)
             }
         default:
             let name = OPPODescribe.eventNames[event].map { " (\($0))" } ?? ""
@@ -640,6 +787,7 @@ final class OPPODeviceSession: HeadsetDriver {
             if let mask = lastNoiseMask { apply(noiseMask: mask) }
         }
         if !newModel.hasLowLatency { removeLowLatency() }
+        if newModel.gestures == nil { snapshot.extras.removeAll { $0.id.hasPrefix(OPPOGestureSetting.prefix) } }
         if newModel.equalizerPresets.isEmpty {
             snapshot.equalizer = nil
         } else {
@@ -702,8 +850,9 @@ final class OPPODeviceSession: HeadsetDriver {
     /// a switch the buds don't have), a `0x0503` report or push 05.
     private func apply(features pairs: [(id: UInt8, value: UInt8)], listsAll: Bool) {
         guard model?.hasLowLatency == true else { return }
-        if let pair = pairs.last(where: { $0.id == OPPOFeature.lowLatency }) {
-            guard unansweredFeatureSets[OPPOFeature.lowLatency, default: 0] == 0 else {
+        let id = lowLatencyID
+        if let pair = pairs.last(where: { $0.id == id }) {
+            guard unansweredFeatureSets[id, default: 0] == 0 else {
                 trace("low latency report ignored: a change is on its way")
                 return
             }
@@ -716,7 +865,7 @@ final class OPPODeviceSession: HeadsetDriver {
     private var lowLatencyShown: Bool { snapshot.extras.contains { $0.id == OPPOSetting.lowLatency } }
 
     private func featureValue(_ id: UInt8) -> Bool? {
-        guard id == OPPOFeature.lowLatency,
+        guard id == lowLatencyID,
               let setting = snapshot.extras.first(where: { $0.id == OPPOSetting.lowLatency }),
               case .toggle(let on) = setting.value else { return nil }
         return on
@@ -734,6 +883,101 @@ final class OPPODeviceSession: HeadsetDriver {
 
     private func removeLowLatency() {
         snapshot.extras.removeAll { $0.id == OPPOSetting.lowLatency }
+    }
+
+    // MARK: Touch controls
+
+    /// A table read. While a write is unanswered it is older than the
+    /// change and only logged; otherwise it is the truth: the rows show it,
+    /// a change it didn't keep is reported, and waiting changes are sent.
+    private func apply(gestureTable table: [OPPOGestureEntry]) {
+        guard unansweredGestureWrites == 0 else {
+            trace("gesture table ignored: a change is on its way")
+            return
+        }
+        gestureTableRead = table
+        gestureTable = table
+        let missed = expectedGestures.filter { key, function in
+            let device = UInt8(key >> 8), action = UInt8(key & 0xFF)
+            let slots = table.filter { Self.isSlot($0, device: device, action: action) }
+            return slots.isEmpty || slots.contains { $0.function != function }
+        }
+        expectedGestures.removeAll()
+        if !missed.isEmpty {
+            trace("gesture read-back: the buds didn't keep " + missed.keys.sorted().map { String(format: "%04X", $0) }
+                .joined(separator: ", "))
+            snapshot.lastError = "The earbuds didn't keep the touch control change."
+        }
+        showGestures(from: table)
+        let waiting = gestureChangesAwaitingTable
+        gestureChangesAwaitingTable.removeAll()
+        for intent in waiting { send(intent) }
+    }
+
+    /// A refused write: back to what the buds last reported.
+    private func revertGestures() {
+        expectedGestures.removeAll()
+        gestureTable = gestureTableRead
+        if let table = gestureTableRead { showGestures(from: table) }
+    }
+
+    /// One choice row per gesture and side the model has and the table holds.
+    private func showGestures(from table: [OPPOGestureEntry]) {
+        guard let layout = model?.gestures else { return }
+        var settings: [HeadsetSetting] = []
+        for device in layout.devices {
+            for row in layout.rows {
+                guard let slot = table.first(where: { Self.isSlot($0, device: device, action: row.action) }) else { continue }
+                settings.append(gestureSetting(layout: layout, device: device, action: row.action,
+                                               options: row.options, function: slot.function))
+            }
+        }
+        if layout.bothHold {
+            let action = OPPOGestureLayout.bothHoldAction
+            if let slot = table.first(where: { Self.isSlot($0, device: OPPOGestureEntry.bothBuds, action: action) }) {
+                settings.append(gestureSetting(layout: layout, device: OPPOGestureEntry.bothBuds, action: action,
+                                               options: OPPOGestureLayout.bothHoldOptions, function: slot.function))
+            }
+        }
+        let missing = layout.devices.flatMap { device in
+            layout.rows.filter { row in !table.contains { Self.isSlot($0, device: device, action: row.action) } }
+                .map { String(format: "%02X/%02X", device, $0.action) }
+        }
+        if !missing.isEmpty { trace("gestures not in the buds' table (hidden): " + missing.joined(separator: ", ")) }
+        var extras = snapshot.extras.filter { !$0.id.hasPrefix(OPPOGestureSetting.prefix) }
+        extras.append(contentsOf: settings)
+        snapshot.extras = extras
+    }
+
+    private func gestureSetting(layout: OPPOGestureLayout, device: UInt8, action: UInt8,
+                                options: [OPPOGestureAction], function: UInt8) -> HeadsetSetting {
+        var choices = options.map {
+            HeadsetChoiceOption(id: OPPOGestureSetting.optionID(layout.function($0)), title: $0.title)
+        }
+        let current = OPPOGestureSetting.optionID(function)
+        if !choices.contains(where: { $0.id == current }) {
+            // Set elsewhere to something this model's menu doesn't offer.
+            choices.append(HeadsetChoiceOption(id: current, title: "Other"))
+        }
+        return HeadsetSetting(id: OPPOGestureSetting.id(device: device, action: action),
+                              title: Self.gestureTitle(layout: layout, device: device, action: action),
+                              page: .controls, value: .choice(id: current, options: choices))
+    }
+
+    static func gestureTitle(layout: OPPOGestureLayout, device: UInt8, action: UInt8) -> String {
+        if device == OPPOGestureEntry.bothBuds { return "Hold Both Earbuds" }
+        let gesture = layout.row(action: action)?.title ?? String(format: "Gesture %02X", action)
+        if layout.oneButton { return "Button: " + gesture }
+        return (device == OPPOGestureEntry.left ? "Left " : "Right ") + gesture
+    }
+
+    /// Shows a change at once, before the buds answer.
+    private func updateGestureSetting(device: UInt8, action: UInt8, function: UInt8) {
+        let id = OPPOGestureSetting.id(device: device, action: action)
+        guard let index = snapshot.extras.firstIndex(where: { $0.id == id }),
+              case .choice(_, let options) = snapshot.extras[index].value,
+              options.contains(where: { $0.id == OPPOGestureSetting.optionID(function) }) else { return }
+        snapshot.extras[index].value = .choice(id: OPPOGestureSetting.optionID(function), options: options)
     }
 
     private func currentReportedNoise() -> HeadsetNoiseSelection? {
@@ -768,13 +1012,20 @@ final class OPPODeviceSession: HeadsetDriver {
         unansweredNoiseSets = 0
         unansweredFeatureSets.removeAll()
         loggedEqualizerIDs.removeAll()
+        // The table may change while we're away (the phone app): read it again.
+        gestureTableRead = nil
+        gestureTable = nil
+        unansweredGestureWrites = 0
+        expectedGestures.removeAll()
         subscriptionsOutstanding = 0
         receivedAnyByte = false
     }
 
     private func cancelTimers() {
-        for timer in [replyTimer, settleTimer, readyTimer, refreshTimer, silentTimer, featureReadTimer] { timer?.cancel() }
+        for timer in [replyTimer, settleTimer, readyTimer, refreshTimer, silentTimer, featureReadTimer,
+                      gestureReadTimer] { timer?.cancel() }
         featureReadTimer = nil
+        gestureReadTimer = nil
         replyTimer = nil
         settleTimer = nil
         readyTimer = nil

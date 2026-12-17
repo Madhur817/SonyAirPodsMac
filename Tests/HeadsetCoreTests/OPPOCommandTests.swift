@@ -271,7 +271,25 @@ final class OPPOModelTests: XCTestCase {
         XCTAssertTrue(OPPORequest.features([0x05, 0x06]) == (0x010D, [0x02, 0x05, 0x06]))
         XCTAssertTrue(OPPORequest.setFeature(0x06, on: true) == (0x0403, [0x06, 0x01]))
         XCTAssertTrue(OPPORequest.setFeature(0x06, on: false) == (0x0403, [0x06, 0x00]))
-        XCTAssertEqual(OPPODeviceSession.featureQueryIDs, [0x05, 0x06], "T110 statusQuery 05 06")
+    }
+
+    /// QuickBuds' `RowRules.gameModeId`: the model's `gameId`, else `28` when
+    /// the bitmap has `0x0423` (bit 49), else `06`. [§16]
+    func testLowLatencySwitchIDFollowsTheBitmap() {
+        let buds4 = OPPOModelCatalog.model(name: nil, productID: "065414")
+        XCTAssertEqual(OPPOFeature.lowLatencyID(model: buds4, bitmap: nil), 0x06)
+        // Buds 4's captured bitmap has no 0x0423.
+        let buds4Bitmap = OPPOCommandBitmap(bytes: [0xFF, 0x77, 0x5A, 0xEA, 0x67, 0x0E, 0x20, 0x07])
+        XCTAssertFalse(buds4Bitmap.allows(OPPOCommand.gameSound))
+        XCTAssertEqual(OPPOFeature.lowLatencyID(model: buds4, bitmap: buds4Bitmap), 0x06)
+        var bit49 = [UInt8](repeating: 0, count: 7)
+        bit49[6] = 0x02
+        XCTAssertTrue(OPPOCommandBitmap(bytes: bit49).allows(0x0423))
+        XCTAssertEqual(OPPOFeature.lowLatencyID(model: buds4, bitmap: OPPOCommandBitmap(bytes: bit49)), 0x28)
+        var proven = buds4!
+        proven.lowLatencyFeatureID = 0x06
+        XCTAssertEqual(OPPOFeature.lowLatencyID(model: proven, bitmap: OPPOCommandBitmap(bytes: bit49)), 0x06,
+                       "a captured gameId wins")
     }
 
     func testFeatureReplyAndReportDecoders() {
@@ -365,7 +383,9 @@ final class OPPOModelTests: XCTestCase {
             XCTAssertTrue(OPPOModelCatalog.model(name: nil, productID: id)!.equalizerPresets.isEmpty, id)
         }
         let lowLatency = ["064C12", "063C12", "062412", "065452", "065852", "065052", "067052", "066452", "062012",
-                          "063412", "063012", "064812", "066812", "066C12", "050812", "051412", "062812", "060020", "061412"]
+                          "063412", "063012", "064812", "066812", "066C12", "050812", "051412", "062812", "060020", "061412",
+                          // OnePlus / OPPO with `confirmed: game` (1.4.0): Buds 4, Nord Buds 3 Pro, Buds Z2, Enco Buds2.
+                          "065414", "064414", "061014", "064810"]
         for model in OPPOModelCatalog.models {
             XCTAssertEqual(model.hasLowLatency, lowLatency.contains(model.productID), model.name)
         }
