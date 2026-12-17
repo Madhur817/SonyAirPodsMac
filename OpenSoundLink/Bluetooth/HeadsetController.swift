@@ -336,6 +336,15 @@ final class HeadsetController: NSObject {
             let driver = BoseDeviceSession(deviceName: name, transport: transport, timing: .live)
             driver.onSilentLink = { [weak transport] in transport?.tryNextService() }
             startDriver(driver, transport: transport)
+        case .xiaomi:
+            // The MIWEAR service's RFCOMM channel differs by model, so it's
+            // found through SDP.
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: [XiaomiProtocol.serviceUUID],
+                name: "Xiaomi",
+                missingMessage: "These earbuds don't expose Xiaomi's control service.",
+                noAnswerMessage: "The earbuds didn't answer. If the Xiaomi Earbuds app is open on your phone, close it."))
+            startDriver(XiaomiDeviceSession(deviceName: name, transport: transport, timing: .live), transport: transport)
         }
     }
 
