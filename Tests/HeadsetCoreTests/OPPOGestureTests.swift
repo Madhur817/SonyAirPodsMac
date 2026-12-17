@@ -503,6 +503,21 @@ final class OPPOGestureTests: XCTestCase {
         XCTAssertEqual(lowLatency, true, "06 is not this model's switch")
     }
 
+    func testLowLatencyQueuedBeforeTheBitmapTakesTheBitmapsSwitch() {
+        var config = FakeOPPOBuds.Config()
+        config.productIDBytes = [0x14, 0x44, 0x06]
+        config.bitmap = [0xFF, 0x77, 0x5A, 0xEA, 0x67, 0x0E, 0x22, 0x07]
+        config.features = [0x05: 0x00, 0x28: 0x00]
+        makeSession(name: "OnePlus Nord Buds 3 Pro", config: config)
+        session.set(settingID: OPPOSetting.lowLatency, value: .toggle(true))
+        XCTAssertEqual(session.queuedIntents, [.setFeature(id: 0x06, on: true)], "no bitmap yet")
+        buds.run()
+        XCTAssertEqual(buds.sent(0x0403).map { $0.payload }, [[0x28, 0x01]])
+        scheduler.fire(delay: 1.0)
+        buds.run()
+        XCTAssertEqual(lowLatency, true)
+    }
+
     func testLowLatencyHiddenWhenTheBudsListNeitherSwitch() {
         var config = FakeOPPOBuds.Config()
         config.productIDBytes = [0x14, 0x10, 0x06]  // Buds Z2

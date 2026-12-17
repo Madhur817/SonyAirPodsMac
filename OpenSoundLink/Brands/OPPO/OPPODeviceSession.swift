@@ -364,7 +364,12 @@ final class OPPODeviceSession: HeadsetDriver {
                 return
             }
             request(OPPORequest.setEqualizerPreset(id))
-        case .setFeature(let id, let on):
+        case .setFeature(let asked, let on):
+            // A low latency change queued before the bitmap arrived takes the
+            // id the bitmap picks (06 or 28).
+            let lowLatencyIDs = [OPPOFeature.lowLatency, OPPOFeature.lowLatencyMain]
+            let id = lowLatencyIDs.contains(asked) ? lowLatencyID : asked
+            if id != asked, let before = featureBeforeSet.removeValue(forKey: asked) { featureBeforeSet[id] = before }
             guard allows(OPPOCommand.featureSet) else {
                 trace(String(format: "feature %02X: not in the buds' command list; not sent", id))
                 return
