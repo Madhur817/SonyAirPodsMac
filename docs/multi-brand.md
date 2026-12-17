@@ -2,7 +2,7 @@
 
 OpenSoundLink started with Sony's MDR protocol. This document covers what public sources say about other brands' protocols, a brand-neutral design that gives every brand the same native, AirPods-style experience, and the plan for getting there.
 
-**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`), the Bose driver (`Brands/Bose/`) and the Samsung Galaxy Buds driver (`Brands/Samsung/`) for headphones the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore, Bose and Samsung drivers haven't been tried on real headphones yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
+**Status (phase 2):** Sony runs behind the brand-neutral `HeadsetDriver` like every other brand (`OpenSoundLink/Brands/Sony/`), and the app starts the OPPO / OnePlus / realme driver (`Brands/OPPO/`), the Nothing / CMF driver (`Brands/Nothing/`), the Anker Soundcore driver (`Brands/Soundcore/`), the Bose driver (`Brands/Bose/`), the Samsung Galaxy Buds driver (`Brands/Samsung/`) and the Huawei / Honor driver (`Brands/Huawei/`) for headphones the detector names. `swift test` runs all of them as the `HeadsetCore` target. The OPPO, Nothing, Soundcore, Bose, Samsung and Huawei drivers haven't been tried on real headphones yet (see [What needs real earbuds](#what-needs-real-earbuds)); [section 4](#4-phase-2-moving-sony-behind-the-abstraction) says how phase 2 was done and where it departs from the plan.
 
 | Phase | What | State |
 |---|---|---|
@@ -11,6 +11,7 @@ OpenSoundLink started with Sony's MDR protocol. This document covers what public
 | 1c | The Soundcore core with tests ([section 1c](#1c-research-anker-soundcore)) | done |
 | 1d | The Samsung Galaxy Buds driver with tests, wired in ([section 1d](#1d-research-samsung-galaxy-buds)) | done |
 | 1e | The Bose core with tests, wired into the app ([section 1e](#1e-research-bose)) | done |
+| 1f | The Huawei / Honor driver with tests, wired into the app ([section 1f](#1f-research-huawei-and-honor)) | done |
 | 2 | Move Sony behind `HeadsetDriver`, make the UI brand-neutral, wire in the OPPO, Nothing and Soundcore drivers | done |
 | 3+ | More brands, one driver each (order in [Brand order](#brand-order)) | later |
 
@@ -448,6 +449,108 @@ No `HeadsetDriver` capability fields were added: the brand case `.bose`, the ven
 - The QC Ultra generation's live CNC level and spatial audio (`1F 0A`), editing user modes (`1F 06` writes; the read and write layouts differ), wind block, auto-CNC, buttons (`01 09`), multipoint (`01 0A`), sidetone (`01 0B`), auto play/pause (`01 18`), the paired-device list (`04 04`, `04 05`), volume and now playing (`05 05`, `05 06`), the NC 700's CNC presets (`01 0F`), the QC35's wind level, voice prompts and auto-off on newer models (their records differ from the QC35's), and charging state (not in the battery record).
 - Anything behind refusal `18`, and BLE (the `FEBE` GATT service).
 
+## 1f. Research: Huawei and Honor
+
+Huawei's FreeBuds, FreeClip and FreeLace and Honor's Earbuds speak one protocol over Bluetooth Classic RFCOMM: TLV parameters in a small frame with a CRC. Models differ in which commands they answer, not in the layout, so the driver is one session with a per-model list of features.
+
+### Sources
+
+| Source | Licence | What it gives |
+|---|---|---|
+| [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (MelianMiko and contributors, checked 2026-12-17 at `0829d9f`) | GPL-3.0 | Everything the driver uses: framing and CRC (`driver/huawei/package.py`, `utils.py`), the receive loop (`driver/huawei/driver/generic.py`), one handler per feature (`driver/huawei/handler/`), one handler list per model (`driver/huawei/driver/per_model/`), the name table (`driver/constants.py`), the macOS SPP lookup (`openfreebuds_backend/darwin/_sdp.py`, checked on a FreeBuds Pro 4), and device dumps in its tests (`driver/huawei/test/`) |
+| Gadgetbridge (Huawei earbuds) | AGPL-3.0 | Read as documentation only; no code or table taken. Its home, codeberg.org, is not reachable from the build sandbox |
+
+The driver in `OpenSoundLink/Brands/Huawei/` is ported from OpenFreebuds, which is GPL-3.0 like this app; each file header names the OpenFreebuds files and functions it follows. The tests replay the device dumps from OpenFreebuds' test suite byte for byte (`HuaweiDumps` in `Tests/HeadsetCoreTests/HuaweiTestSupport.swift`).
+
+### Transport
+
+- **Bluetooth Classic RFCOMM, the Serial Port Profile service.** OpenFreebuds' macOS backend picks the SDP record whose class list has SPP (`0x1101`) first and falls back to a fixed channel per model (1 on most, 16 on the 4i, 5i, SE and FreeLace Pro). `RFCOMMTransport` gets `[SPP]`, so it opens the channel the cached SPP record names, or runs an SDP query first.
+- Huawei lists no vendor service, so detection goes by name: "HUAWEI FreeBuds …", "HUAWEI FreeClip …", "HUAWEI FreeLace …", "FreeBuds …", "HONOR Earbuds …" and "荣耀Earbuds …", only for an audio device (Bluetooth major class Audio/Video), after every other brand's rules. Plain SPP is never evidence. Huawei phones, watches and laptops don't match.
+- Timing: OpenFreebuds talks as soon as the socket opens; the driver waits 350 ms as for other brands, and 2 s on the FreeLace Pro (`_spp_connect_delay = 2`, "cooldown to prevent device hang"; OpenFreebuds waits before connecting, the driver after the channel opens). One request in flight, 2 s reply timeout (OpenFreebuds allows 3 s per handler attempt), one retry. The buds push battery changes (`01 27`), but the battery is still re-read every 60 s, which also keeps the channel busy.
+- The first request is the battery read: every model has it. If it goes unanswered and nothing arrived on the channel, the driver reports a silent link and the transport gives up on that channel (there is no second service to try).
+
+### Framing
+
+```
+5A <length u16 BE> 00 <service> <command> {<type> <len> <value>}… <crc u16 BE>
+```
+
+- `length` counts the `00`, the two command bytes and the parameters. The CRC is CRC-16/XMODEM (polynomial `1021`, init 0) over everything before it, from the `5A` on. No escaping, no sequence numbers. Verified against every dump in OpenFreebuds' tests (the only literal that fails, `5a0006002b6c020101fd` in `test_low_latency.py`, is a truncated test string and isn't a frame).
+- A read request lists the parameter types it wants, with empty values (`01 08 01 00 02 00 03 00`). A reply carries the request's command id; OpenFreebuds matches them that way, one waiter per id, and so does the driver. Frames nobody asked for are updates.
+- Values are one byte where the handlers read one; gesture codes are signed (`FF` = off).
+- OpenFreebuds' parser doesn't check the CRC; the driver does and drops a bad frame (resyncing one byte later), as for Samsung. Its receive loop reads one byte too few per frame (`length` instead of `length + 1` after the 4-byte header); the driver uses the frame's real size.
+
+### Commands the driver uses
+
+| Function | Request | Reply / notes | Source |
+|---|---|---|---|
+| Battery | `01 08`, types 1 2 3: `5A 00 09 00 01 08 01 00 02 00 03 00 FB B9` | 1 overall, 2 `<left> <right> <case>`, 3 charging flags (any `01` = charging). Push `01 27`, same layout | `battery.py`, `test_battery.py` dumps |
+| Device info | `01 07`, types 0…31 | 3 hardware, 7 software (the firmware shown), 9 serial, 10 sub-model, 15 model id (logged) | `info.py` |
+| Noise control | read `2B 2A` types 1 2; write `2B 04 01 02 <mode> FF` (mode) or `2B 04 01 02 <active mode> <level>` (level), then read again | type 1 = `<level> <mode>`. Modes 0 off, 1 cancellation, 2 awareness. Cancellation levels 0 normal, 1 comfort, 2 ultra, 3 dynamic (`w_cancel_dynamic`); awareness 1 voice boost, 2 normal (`w_voice_boost`) | `anc.py` |
+| Noise change (FreeLace Pro) | — | `2B 03` type 1 = 0…2: read `2B 2A` again | `anc.py` `OfbHuaweiAncLegacyChangeHandler` |
+| Wearing | — | `2B 25` types 1 and 2 (one per earbud); `2B 03` type 8 or 9 (1 = in ear) | `state_in_ear.py`, `test_state_in_ear.py` |
+| EQ preset | read `2B 4A` types 1…8; write `2B 49 01 01 <id>`, then read again | 2 current (signed), 3 the built-in presets the buds list, 8 custom presets (36-byte records) | `config_equalizer.py` |
+| Low latency | read `2B 6C` type 2; write `2B 6C 01 01 <0/1>`, read back after 1 s | 2 = `01` on; a write is answered `7F 04 00 01 86 A0` | `low_latency.py`, `test_low_latency.py` dumps |
+| Auto-pause | read `2B 11` type 1; write `2B 10 01 01 <0/1>` | 1 = `01` on; write answered `7F 04 00 01 86 A0` | `config_auto_pause.py`, `test_config.py` dumps |
+| Sound quality preference | read `2B A3` type 1; write `2B A2 01 01 <0 connection / 1 quality>`, then read | type 2 | `sound_quality_preference.py`, `test_buds7.py` dumps |
+| Dual connect (on/off only) | read `2B 2F` type 1; write `2B 2E 01 01 <0/1>`, then read | type 1 | `dual_connect/handler.py` |
+| Double / triple tap | read `01 20` / `01 26` types 1 2; write `01 1F` / `01 25` with type 1 (left), 2 (right) or 4 (during calls) = code | 1 left, 2 right, 3 the codes the buds offer, 4 during calls. Codes −1 off, 0 voice assistant, 1 play/pause, 2 next, 7 previous; during calls −1 off, 0 answer. FreeBuds 3: 0 assistant, 1 play/pause, 3 switch noise control, 4 next | `abstract/multi_tap.py`, `buds_3.py`, `test_gestures.py` and `test_buds3.py` dumps |
+| Touch and hold | read `2B 17` types 1 2; write `2B 16` type 1, 2 or 4 = code, sent without waiting | −1 off, 10 switch noise control; with `w_extra_options` also 0 assistant, 18 volume up, 19 volume down; during calls −1 off, 0 answer | `action_long_tap_split.py`, `test_gestures.py` dumps |
+| Touch and hold cycle | read `2B 19` types 1 2; write `2B 18` type 1 or 2 = code, without waiting | 1 off/NC, 2 off/NC/awareness, 3 NC/awareness, 4 off/awareness | as above |
+| Swipe | read `2B 1F` types 1 2; write `2B 1E 01 01 <c> 02 01 <c>` | −1 off, 0 adjust volume | `action_swipe_gesture.py`, `test_gestures.py` dumps |
+| FreeLace Pro long tap | read `2B 17`; write `2B 16 01 01 <c> 02 01 <c>` | −1 off, 3 off/NC, 5 off/NC/awareness, 6 NC/awareness | `action_long_tap.py` |
+| FreeLace Pro power button | read `01 20`; write `01 1F 01 01 <c> 02 01 <c>` | −1 off, 12 switch device | `action_power_button.py` |
+| Logs | — | `0A 0D`, ignored | `logs.py` |
+
+Two places where the driver follows what OpenFreebuds sends, not what its code seems to mean:
+
+- **Noise mode writes end in `FF`.** `anc.py` means to send `00` after "off", but compares a `bytes` value with the int 0, which is never true, so every mode change it has sent to real buds is `<mode> FF`. The driver sends the same.
+- **The in-call touch-and-hold value is read from type 4.** `action_long_tap_split.py` checks type 4 and then reads type 2's value; the write uses type 4. The driver reads type 4.
+
+How it maps: the three modes are the Noise Cancelling, Transparency and Off pills. Cancellation levels map comfort → Light, normal → Medium, ultra → Deep, dynamic → Auto, offered in OpenFreebuds' order. A level chosen while another mode is on sends the mode first, then the level (the source only sends a level for the active mode). Voice boost is a switch on the Sound page, shown while Awareness is on. The settings are extras: Audio Priority (sound quality), Low Latency and Voice Boost on Sound; Pause When Removed and the gestures (`.choice`) on Controls; Dual-Device Connection on My Device. A gesture offers the codes the source names, filtered by the codes the buds list for double and triple tap; a current code the source doesn't name shows as "Other (n)". A setting appears only once the buds answered its read.
+
+### Model differences
+
+Keyed by the Bluetooth name, as OpenFreebuds does: the buds report a model id in `01 07` (for example `BTFT0027`), but no source maps ids to feature sets. Each entry has exactly the handlers of its OpenFreebuds driver class. A name that isn't in the table (renamed buds, a newer model) gets battery and firmware only.
+
+| Names | Driver class (`per_model/`) | Noise | EQ presets | Gestures | Other |
+|---|---|---|---|---|---|
+| HUAWEI FreeBuds 3, FreeBuds 3 | `buds_3.py` | — | — | Double tap (own table) | Wearing |
+| HUAWEI FreeBuds 4i, HONOR Earbuds 2 / 2 SE / 2 Lite | `buds_4i.py` | Modes, no levels | — | Double tap, hold (left) + cycle | Wearing, auto-pause |
+| HUAWEI FreeBuds 5i | `buds_5i.py` | Levels + dynamic | 1 Default, 2 Bass, 3 Treble, 9 Vocals | Double (in call), triple, hold (both) + cycle, swipe | Wearing, auto-pause, quality, low latency, dual connect |
+| HUAWEI FreeBuds 6i | `buds_6i.py` | Levels + dynamic | as 5i | as 5i | as 5i |
+| HUAWEI FreeBuds 7 | `buds_7.py` | Levels + dynamic | 5 Default, 9 Vocals, 2 Bass, C9 Symphony (the captured frame), 13 Movie, 15 Podcast, 14 Game, 16 Sport | Double (in call, both buds at once, not waited for), triple (not waited for), hold + cycle, swipe | as 5i |
+| HUAWEI FreeBuds Pro | `buds_pro.py` | Levels + dynamic + voice boost | — | Hold (both) + cycle, swipe | Wearing, dual connect |
+| HUAWEI FreeBuds Pro 2 | `buds_pro_2.py` | Levels | 1, 2, 3 | Hold (both) + cycle, swipe | Wearing, auto-pause, quality, dual connect |
+| HUAWEI FreeBuds Pro 3, Pro 4, FreeClip | `buds_pro_3.py` | Levels + dynamic + voice boost | 5 Default, 1 Bass, 2 Treble, 9 Vocals | Double, hold (both) + cycle, swipe | Wearing, auto-pause, quality, low latency, dual connect |
+| HUAWEI FreeBuds Pro 5 | `buds_pro_5.py` | as Pro 3 | as Pro 3 | as Pro 3 | as Pro 3 |
+| HUAWEI FreeClip 2 | `free_clip_2.py` | — | 1, 2, 3, 9 | Double, triple, hold (left, extra actions) + cycle, swipe | Wearing, auto-pause, quality, low latency, dual connect |
+| HUAWEI FreeBuds SE | `buds_se.py` | — | — | Double tap | — |
+| HUAWEI FreeBuds SE 2 | `buds_se_2.py` | — | 1, 2, 3, 9 | Double (in call), triple, hold in call only | Low latency |
+| HUAWEI FreeBuds SE 4 ANC | `buds_se_4.py` | Levels + dynamic | 1, 2, 3, 9 | Double (in call), triple, hold (both, extra actions) + cycle | Low latency |
+| HUAWEI FreeBuds Studio (over-ear) | `buds_studio.py` | Levels + dynamic + voice boost | 1, 2, 3, write-only | — | One battery, auto-pause |
+| HONOR Earbuds S2, 荣耀Earbuds S2 | `honor_earbuds_s2.py` | Levels | — | — | Wearing |
+| HUAWEI FreeLace Pro (neckband) | `lace_pro.py` | Levels; button changes re-read | — | Long tap, power button | 2 s settle |
+| HUAWEI FreeLace Pro 2 (neckband) | `lace_pro_2.py` | Levels + dynamic + voice boost | The buds' own list | Hold (left) + cycle | One battery, quality, low latency, dual connect |
+
+Notes on the table:
+
+- The FreeBuds Pro 3 driver lists two EQ handlers: one with presets 5/1/2/9 and one (`w_custom`) that would name the buds' own list with `KNOWN_BUILT_IN_PRESETS` (1 Default, 2 Bass, 3 Treble, 9 Vocals). They disagree on ids 1 and 2; the driver uses the first, model-specific list. Pro 5, Pro 4 and the FreeClip share it. Check on hardware.
+- The FreeClip is mapped to the Pro 3 driver upstream, though it is open-ear. Its noise control appears only if it answers `2B 2A`.
+- Presets from the buds' own list (FreeLace Pro 2) are named from `KNOWN_BUILT_IN_PRESETS`; other ids show as "Preset n".
+- The FreeBuds Studio can't read its preset (`wo_read`): the picker offers the presets with none selected until one is chosen.
+
+### Not in this driver
+
+- **Charging per part.** Type 3 of the battery reply has one flag per part (the dump has 3), but OpenFreebuds only reads "any flag set", so which flag is which part isn't known. Charging is shown only on one-battery models (Studio, FreeLace Pro 2). Needs a capture with one bud charging.
+- **Which wearing flag is which earbud.** `2B 25` types 1 and 2 aren't named. The driver shows "In Both Ears" and "Not in Ears" when they agree and nothing when they differ; `2B 03`'s single flag shows "In Both Ears" when set and nothing otherwise. Needs a capture with one bud out.
+- **Custom EQ presets** (type 8 records, creating, editing and deleting them with `2B 49` types 1–5) and the band editor. A custom preset in use shows as "Custom".
+- **Pinch gestures** (FreeBuds 7, `2B 92`): write-only, no state to read, so no control can show the current setting.
+- **Dual connect's device list** (`2B 31` enumeration, `2B 32` preferred device, `2B 33` connect / disconnect / unpair, `2B 36` change event): only the on/off switch is driven.
+- **Voice prompt language** (`0C 01` / `0C 02`): OpenFreebuds can't read the current language.
+- **FreeLace Pro long-tap code 9** ("noise_control_off_an" in `action_long_tap.py`): the name is unclear, so it isn't offered; the buds' current value still shows as "Other (9)".
+- Models OpenFreebuds doesn't list (FreeBuds 4, 5, 6, Lipstick, other Honor models): battery and firmware only until someone maps them.
+
 ---
 
 ## 2. Research: the other brands
@@ -459,7 +562,7 @@ Survey of open-source work, checked by cloning each project and reading its lice
 | **Samsung Galaxy Buds** (core done, [1d](#1d-research-samsung-galaxy-buds)) | [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (GPL-3.0); Gadgetbridge (AGPL-3.0); BudsLink (GPL-3.0); QuickBuds `SAMSUNG-PROTOCOL.md` (GPL-3.0, untested on hardware) | RFCOMM. Buds 2019: `00001102-0000-1000-8000-00805F9B34FD`; Buds+ / Live / Pro: SPP; Buds2 Pro: `2E73A4AD-332D-41FC-90E2-16BEF06523F2` (sources disagree) | 2019: `FE type size id payload crc16 EE`; later: `FD size16 id payload crc16 DD`; CRC-16/XMODEM | L/R/case battery, ANC / ambient / adaptive, EQ presets, touch lock, find | IOBluetooth RFCOMM. Easy |
 | **Nothing / CMF** | Gadgetbridge (Ear 1/2/stick, CMF Buds Pro 2); BudsLink (22 models, GPL-3.0); something-x, nada (MIT); EarA-linux (GPL-3.0); ear (web) (AGPL-3.0) | RFCOMM `AEAC4A03-DFF5-498F-843A-34487CF133EB` | `55 control16 cmd16 len16 fsn payload [crc16]`, all LE; CRC-16/MODBUS when control bit `0x20` is set (verified: [section 1b](#1b-research-nothing-and-cmf)) | Battery, ANC levels / adaptive / transparency, in-ear, EQ | IOBluetooth. Easy; core done |
 | **Anker Soundcore** (core done, [1c](#1c-research-anker-soundcore)) | [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) (GPL-3.0, ~40 models); Gadgetbridge; BudsLink; QuickBuds `SOUNDCORE-PROTOCOL.md` | RFCOMM on `0CF12D31-FAC3-4553-BD80-D6832E7xxxxx` (suffix = model) or SPP | Host `08 EE 00 00 00`, device `09 FF 00 00 01`, `cmd16 len16 payload sum8`; the length counts the whole frame | Battery, ANC / transparency with levels, custom EQ, buttons | IOBluetooth. Easy; well documented |
-| **Huawei / Honor FreeBuds** | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
+| **Huawei / Honor FreeBuds** (driver done, [1f](#1f-research-huawei-and-honor)) | [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (GPL-3.0, ~17 models incl. Honor Earbuds S2); Gadgetbridge (FreeBuds 5i) | RFCOMM SPP (fixed channel per model) | `5A len16BE 00 service cmd {TLV} crc16BE` (XMODEM) | Battery, ANC / awareness with levels, EQ, gestures, in-ear, dual connect | IOBluetooth. Medium (per-model drivers) |
 | **Xiaomi / Redmi Buds** | Gadgetbridge (Redmi Buds 5 Pro); BudsLink; redmi-buds-linux, MibudsControllerforLinux (MIT) | RFCOMM `0000FD2D-…` | `FE DC BA type opcode len16 [00] seq payload EF`; **a challenge-response authentication with a custom cipher comes first** | Battery, ANC modes and strength, EQ | IOBluetooth. Medium (re-implement the auth from GPL/MIT sources) |
 | **Bose** | [bosectl](https://github.com/aaronsb/bosectl) (MIT; already runs on macOS through IOBluetooth); based-connect (GPL-3.0, QC35 era); Gadgetbridge (QC35) | RFCOMM SPP / `00000000-DECA-FADE-DECA-DEAFDECACAFF`, channel 2 or 8 | BMAP `block func operator len payload`, no checksum | Battery, CNC 0–10 and modes, 3-band EQ, buttons, multipoint | IOBluetooth. Easy; proven on macOS |
 | **Sennheiser** | momentum4-control (MIT); BudsLink (MTW3/4, Momentum 4/5, Accentum) | RFCOMM `A2129FF3-081B-4C45-8AFE-469D9C4842EC` | Qualcomm GAIA v3 `FF 03 len16 vendor16 cmd16 payload` | ANC, transparency, adaptive, parametric EQ, bass boost | IOBluetooth. Medium (GAIA is shared with other Qualcomm brands) |
@@ -475,7 +578,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 1. OPPO / OnePlus / realme: core done (phase 1).
 2. Soundcore and Nothing / CMF: RFCOMM, well documented, GPL/MIT sources, many models. Nothing / CMF: core done (phase 1b); Soundcore: core done (phase 1c).
 3. Samsung Galaxy Buds and Bose: RFCOMM, well documented; Bose is already proven on macOS.
-4. Huawei / Honor, Sennheiser (GAIA), Xiaomi / Redmi (authentication).
+4. Huawei / Honor (driver done, phase 1f), Sennheiser (GAIA), Xiaomi / Redmi (authentication).
 5. JBL: needs the BLE transport.
 6. Jabra and Marshall: wait for public protocol work.
 
@@ -542,7 +645,7 @@ Licences: GPL-3.0 code can be reused with its notices kept. MIT and Apache code 
 2. BLE manufacturer company IDs (OPPO `0x079A`, OnePlus `0x072F`, …).
 3. The name ("OnePlus…", "realme…", "WF-…"), for devices whose SDP record isn't cached yet.
 
-Plain SPP is never evidence on its own (Bose runs BMAP on SPP, but is recognised by its vendor UUID or its name). The detector covers Sony, the OPPO family, Nothing / CMF, Soundcore, Bose and Samsung; each new driver adds its rule and a test.
+Plain SPP is never evidence on its own (Bose runs BMAP on SPP, but is recognised by its vendor UUID or its name; Huawei runs on SPP and has no vendor UUID, so only its names on an audio device count). The detector covers Sony, the OPPO family, Nothing / CMF, Soundcore, Bose, Samsung and Huawei / Honor, in that order; each new driver adds its rule and a test.
 
 ### File layout
 
@@ -557,13 +660,14 @@ OpenSoundLink/Brands/
 │             SoundcoreModels.swift (per-model state layouts), SoundcoreDeviceSession.swift (the driver)
 ├── Bose/     BoseProtocol.swift, BoseCommands.swift, BoseModels.swift, BoseDeviceSession.swift
 ├── Samsung/  SamsungProtocol.swift, SamsungCommands.swift, SamsungModels.swift, SamsungDeviceSession.swift
+├── Huawei/   HuaweiProtocol.swift, HuaweiCommands.swift, HuaweiModels.swift, HuaweiDeviceSession.swift
 └── Sony/     SonyDeviceSession.swift (+HeadsetDriver), SonyHeadsetSnapshot.swift, SonyProtocolEngine.swift,
               SonyCommandDefinitions.swift
-Tests/HeadsetCoreTests/   OPPO, Nothing, Soundcore, Bose and Samsung payload, model and session tests, FakeOPPOBuds,
-                          FakeNothingBuds, FakeSoundcoreBuds, FakeBoseHeadset, FakeGalaxyBuds
+Tests/HeadsetCoreTests/   OPPO, Nothing, Soundcore, Bose, Samsung and Huawei payload, model and session tests,
+                          FakeOPPOBuds, FakeNothingBuds, FakeSoundcoreBuds, FakeBoseHeadset, FakeGalaxyBuds, FakeHuaweiBuds
 ```
 
-`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO`, `Nothing`, `Soundcore`, `Bose` and `Samsung` prefixes.
+`Brands/` is built by the `HeadsetCore` SwiftPM target, Foundation-only, together with the scene logic (`Scenes/SoundScene.swift`, `Automation/SceneAutomation.swift`, `Automation/AutomationURL.swift`). Because the Xcode app target compiles all of `OpenSoundLink/` into one module, type names in `Brands/` must not clash with the app's own; hence the `Headset`, `Sony`, `OPPO`, `Nothing`, `Soundcore`, `Bose`, `Samsung` and `Huawei` prefixes.
 
 ---
 
@@ -691,3 +795,17 @@ The Bose core is tested against a simulated headset built from the documented fr
 - Battery cells on earbuds: the QC Ultra Earbuds (2nd Gen) mapping, and which cells the QC Earbuds II and QC Earbuds report. Whether any model pushes battery changes, so the 60 s re-read could be longer.
 - The QC35's auto-off and voice-prompt writes, and whether the QC35 II accepts the same.
 - Multipoint: whether the Mac can hold the channel while a phone with the Bose app is connected (BoseBar reports the channel being busy then).
+
+### Huawei and Honor
+
+The Huawei driver is tested against simulated buds that replay the device dumps from OpenFreebuds' tests, not against real buds. Someone needs to confirm on hardware:
+
+- The connect path on macOS: that IOBluetooth's cached SPP record leads to the control channel on each model (OpenFreebuds falls back to channel 1 on most models and 16 on the 4i, 5i, SE and FreeLace Pro; a model listing two SPP records may need the other one), and that the 350 ms settle (2 s on the FreeLace Pro) is enough.
+- That the battery read opens the session on every model, and the battery push `01 27`.
+- Noise-control writes and read-back on each model: modes, each level (comfort / normal / ultra / dynamic), that a level chosen from Off works as mode-then-level, voice boost on the Pro, Pro 3 and Studio, and that the buds push `2B 2A` after a button press (the FreeLace Pro sends `2B 03` instead).
+- EQ ids on the Pro 3 / Pro 4 / Pro 5 / FreeClip (two lists in the source disagree), the FreeBuds 7's Symphony frame, and the Studio's write-only presets.
+- Wearing: which of `2B 25`'s two flags is the left earbud, and what `2B 03` types 8 / 9 say with one bud out.
+- Battery charging flags (type 3): which flag belongs to which part.
+- Each gesture write on each model, especially the writes sent without waiting (touch-and-hold, FreeBuds 7's taps).
+- Low latency, auto-pause, sound quality and dual connect on/off, including the low-latency read-back after 1 s.
+- Multipoint: whether the Mac keeps the channel while a phone with AI Life (or Honor's app) is connected.

@@ -8,7 +8,7 @@ A free, open-source companion for wireless headphones on macOS 13 or later. No a
 
 It supports Sony headphones and earbuds today: WH-1000XM3–XM6, WF-1000XM4/XM5, WF-C500/C510/C700N, LinkBuds, WH-CH520/CH720N and similar models.
 
-**Other brands: early support, untested on real earbuds.** OnePlus, OPPO and realme earbuds (OnePlus Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X, realme Buds Air8 / Air8 Pro, Air7 / Air7 Pro, Air6 / Air6 Pro, Air 5 / Air 5 Pro, N1 / N1 Pro, T500 / T500 Pro, T310, T300, T200 / T200x / T200 Lite, T110, T100, Wireless 3 / 5 ANC / 6 / 6 ANC, Clip and others in the same table, with realme Link's low latency mode where owners confirmed it), Nothing and CMF earbuds (Ear (1), Ear (2), Ear (stick), Ear (a), Ear (open), Ear (3), CMF Buds Pro 2), Anker Soundcore (Life Q30, Life Tune, Space Q45, Space A40, Liberty 4 NC, Life P3, Life Note 3), Samsung Galaxy Buds (Buds+, Buds Live, Buds Pro, Buds2, Buds2 Pro, Buds FE, Buds4 Pro) and Bose (QuietComfort 35 and 35 II, Noise Cancelling Headphones 700, QuietComfort 45, QuietComfort Headphones, QC Ultra Headphones, QC Ultra Earbuds (2nd Gen), QC Earbuds and Earbuds II) are recognised and get battery, noise control, EQ presets and wearing status where their model is known; other models of those brands get battery only. Nobody has tried them on real earbuds yet, so reports are welcome. [docs/multi-brand.md](docs/multi-brand.md) has the research and the design.
+**Other brands: early support, untested on real earbuds.** OnePlus, OPPO and realme earbuds (OnePlus Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X, realme Buds Air8 / Air8 Pro, Air7 / Air7 Pro, Air6 / Air6 Pro, Air 5 / Air 5 Pro, N1 / N1 Pro, T500 / T500 Pro, T310, T300, T200 / T200x / T200 Lite, T110, T100, Wireless 3 / 5 ANC / 6 / 6 ANC, Clip and others in the same table, with realme Link's low latency mode where owners confirmed it), Nothing and CMF earbuds (Ear (1), Ear (2), Ear (stick), Ear (a), Ear (open), Ear (3), CMF Buds Pro 2), Anker Soundcore (Life Q30, Life Tune, Space Q45, Space A40, Liberty 4 NC, Life P3, Life Note 3), Samsung Galaxy Buds (Buds+, Buds Live, Buds Pro, Buds2, Buds2 Pro, Buds FE, Buds4 Pro) and Bose (QuietComfort 35 and 35 II, Noise Cancelling Headphones 700, QuietComfort 45, QuietComfort Headphones, QC Ultra Headphones, QC Ultra Earbuds (2nd Gen), QC Earbuds and Earbuds II) and Huawei / Honor (FreeBuds 3, 4i, 5i, 6i, 7, Pro, Pro 2, Pro 3, Pro 4, Pro 5, SE, SE 2, SE 4 ANC, Studio, FreeClip, FreeClip 2, FreeLace Pro and Pro 2, Honor Earbuds 2 / 2 SE / 2 Lite and S2, with their touch gestures, low latency and auto-pause where OpenFreebuds has them) are recognised and get battery, noise control, EQ presets and wearing status where their model is known; other models of those brands get battery only. Nobody has tried them on real earbuds yet, so reports are welcome. [docs/multi-brand.md](docs/multi-brand.md) has the research and the design.
 
 ## Features
 
@@ -57,7 +57,7 @@ Choose your signing team under *Signing & Capabilities*, then Run. The app isn't
 
 ## Tests
 
-The protocol cores have no Bluetooth dependency and build as a standalone Swift package (`HeadsetCore`). For Sony it covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), scenes (what a scene saves and sends, and how scenes are stored), and scene automation (rule storage, matching, schedules, what each trigger applies and when a manual change wins, the URL scheme). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol. `Tests/HeadsetCoreTests` does the same for the OPPO, Nothing, Soundcore, Bose and Samsung drivers (`FakeOPPOBuds`, `FakeNothingBuds`, `FakeSoundcoreBuds`, `FakeBoseHeadset`, `FakeGalaxyBuds`), brand detection and scenes on other brands:
+The protocol cores have no Bluetooth dependency and build as a standalone Swift package (`HeadsetCore`). For Sony it covers framing, byte-stuffing, checksum, the stream parser, the ACK state machine, command payloads, reply decoding, `SonyDeviceSession` (handshake, queued commands, ANC layout learning, batteries, reconnects), scenes (what a scene saves and sends, and how scenes are stored), and scene automation (rule storage, matching, schedules, what each trigger applies and when a manual change wins, the URL scheme). Session tests run against `FakeSonyHeadset`, a simulated headset that speaks the protocol. `Tests/HeadsetCoreTests` does the same for the OPPO, Nothing, Soundcore, Bose, Samsung and Huawei drivers (`FakeOPPOBuds`, `FakeNothingBuds`, `FakeSoundcoreBuds`, `FakeBoseHeadset`, `FakeGalaxyBuds`, `FakeHuaweiBuds`), brand detection and scenes on other brands:
 
 ```bash
 swift test                 # macOS or Linux, no Xcode needed
@@ -83,7 +83,7 @@ OpenSoundLink/
 ├── Brands/       protocol drivers, Foundation-only: Common/ (brand-neutral model, HeadsetDriver, detection),
 │                 Sony/ (SonyDeviceSession.swift, SonyProtocolEngine.swift, SonyCommandDefinitions.swift…),
 │                 OPPO/ (OPPO / OnePlus / realme), Nothing/ (Nothing / CMF), Soundcore/ (Anker Soundcore),
-│                 Bose/ (BMAP), Samsung/ (Galaxy Buds)
+│                 Bose/ (BMAP), Samsung/ (Galaxy Buds), Huawei/ (Huawei / Honor)
 ├── Models/       HeadsetState.swift
 ├── Scenes/       SoundScene.swift (what a scene saves and sends, storage; Foundation-only), SceneStore.swift
 ├── UI/           MenuBarPopoverView.swift, ConnectionHUDView.swift, Components.swift (shared views),
@@ -95,7 +95,7 @@ OpenSoundLink/
 └── Utilities/    AudioRoutingMonitor.swift (CoreAudio), HotkeyManager.swift (Carbon), DiagnosticLog.swift,
                   AppInfo.swift
 Tests/OpenSoundLinkTests/   Sony protocol, session, scene and automation tests, FakeSonyHeadset (TestSupport.swift)
-Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose and Samsung drivers, brand detection, scenes on other brands
+Tests/HeadsetCoreTests/     OPPO, Nothing, Soundcore, Bose, Samsung and Huawei drivers, brand detection, scenes on other brands
 Tests/UpdateCoreTests/      updater logic tests; DiskImageInstallTests runs on a real dmg and zip (OSL_TEST_DMG, OSL_TEST_ZIP)
 packaging/dmg/              make_dmg.sh builds and checks the disk image (dmgbuild); make_background.py draws its window's background
 packaging/homebrew/         cask template; render_cask.sh fills it in (Release workflow; every build lints it)
@@ -169,8 +169,9 @@ These layouts are reverse-engineered by those projects. The app is tested on a W
 - Nothing / CMF: EarA, something-x, nada, BudsLink and ear (web); [docs/multi-brand.md](docs/multi-brand.md) section 1b lists what each gave
 - Bose: [based-connect](https://github.com/Denton-L/based-connect) (Denton-L, GPL-3.0), [bose-rfcomm](https://github.com/kaledcorona/bose-rfcomm) (Kaled Corona-Romero, MIT / CC BY 4.0), [bosectl](https://github.com/aaronsb/bosectl) (Aaron Bockelie, MIT) and [BoseBar](https://github.com/mschoenbein/bosebar) (Markus Schönbein, MIT): the BMAP protocol, its model table and how macOS reaches it; [docs/multi-brand.md](docs/multi-brand.md) section 1e lists what each gave
 - [GalaxyBudsClient](https://github.com/timschneeb/GalaxyBudsClient) (Tim Schneeberger, GPL-3.0): the Samsung Galaxy Buds core is ported from it, and its captured status frames are the core's test data; BudsLink, QuickBuds' notes and Gadgetbridge cross-checked it ([docs/multi-brand.md](docs/multi-brand.md) section 1d)
+- [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds) (MelianMiko and contributors, GPL-3.0): the Huawei / Honor driver is ported from it (framing, CRC, each feature's handler and each model's handler list), and the device dumps in its tests are the driver's test data ([docs/multi-brand.md](docs/multi-brand.md) section 1f)
 
-Apart from the Soundcore core (ported from OpenSCQ30) and the Samsung core (ported from GalaxyBudsClient), both GPL-3.0 like this app, no code was copied; the byte layouts were re-implemented from these projects' documentation and captures.
+Apart from the Soundcore core (ported from OpenSCQ30), the Samsung core (ported from GalaxyBudsClient) and the Huawei driver (ported from OpenFreebuds), all GPL-3.0 like this app, no code was copied; the byte layouts were re-implemented from these projects' documentation and captures.
 
 ## License
 
