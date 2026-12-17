@@ -10,7 +10,8 @@
 //
 //  Sony (Brands/Sony), OPPO / OnePlus / realme (Brands/OPPO), Nothing / CMF
 //  (Brands/Nothing), Soundcore (Brands/Soundcore), Bose (Brands/Bose) and
-//  Samsung Galaxy Buds (Brands/Samsung) and Xiaomi / Redmi (Brands/Xiaomi)
+//  Samsung Galaxy Buds (Brands/Samsung), Xiaomi / Redmi (Brands/Xiaomi) and
+//  Huawei / Honor (Brands/Huawei)
 //  implement it; the app's
 //  HeadsetController runs whichever the connected device needs.
 //
@@ -38,6 +39,8 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
     case samsung
     /// Xiaomi and Redmi earbuds (the "MIWEAR" protocol).
     case xiaomi
+    /// Huawei FreeBuds / FreeClip / FreeLace and Honor Earbuds.
+    case huawei
 
     var displayName: String {
         switch self {
@@ -48,6 +51,7 @@ enum HeadsetBrand: String, Equatable, CaseIterable {
         case .bose: return "Bose"
         case .samsung: return "Samsung"
         case .xiaomi: return "Xiaomi, Redmi"
+        case .huawei: return "Huawei, Honor"
         }
     }
 }
@@ -532,6 +536,11 @@ enum HeadsetBrandDetector {
         }
         if XiaomiProtocol.nameLooksLikeFamily(device.name) {
             return Match(brand: .xiaomi, evidence: .name)
+        }
+        // Huawei lists no service of its own (its protocol runs on plain
+        // SPP), so its names count only for an audio device.
+        if device.isAudioDevice == true, HuaweiProtocol.nameLooksLikeHuawei(device.name) {
+            return Match(brand: .huawei, evidence: .name)
         }
         return nil
     }

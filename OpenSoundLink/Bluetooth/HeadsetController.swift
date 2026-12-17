@@ -345,6 +345,16 @@ final class HeadsetController: NSObject {
                 missingMessage: "These earbuds don't expose Xiaomi's control service.",
                 noAnswerMessage: "The earbuds didn't answer. If the Xiaomi Earbuds app is open on your phone, close it."))
             startDriver(XiaomiDeviceSession(deviceName: name, transport: transport, timing: .live), transport: transport)
+        case .huawei:
+            // Huawei and Honor buds answer on their SPP service; there is no vendor service.
+            let transport = makeTransport(newDevice, service: RFCOMMTransport.Service(
+                uuids: [HuaweiProtocol.serialPortServiceUUID],
+                name: "Huawei",
+                missingMessage: "These earbuds don't expose a serial port control service.",
+                noAnswerMessage: "The earbuds didn't answer. If AI Life or Honor's app is open on your phone, close it."))
+            let driver = HuaweiDeviceSession(deviceName: name, transport: transport, timing: .live)
+            driver.onSilentLink = { [weak transport] in transport?.tryNextService() }
+            startDriver(driver, transport: transport)
         }
     }
 
