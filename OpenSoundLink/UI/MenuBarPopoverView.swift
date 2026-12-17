@@ -85,47 +85,75 @@ struct MenuBarPopoverView: View {
 
     // MARK: Header
 
+    /// The ring, the name and status, and the batteries. A name too long for
+    /// one line beside the batteries is drawn a little smaller; if it still
+    /// doesn't fit, it gets the full width (two lines at most) and the status
+    /// and batteries go under it.
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            headerRow(nameSize: 14)
+            headerRow(nameSize: 13)
+            headerRow(nameSize: 12)
+            stackedHeader
+        }
+    }
+
+    private var headerName: String {
+        state.isDeviceConnected ? state.displayName : "Headphones"
+    }
+
+    private var headerRing: some View {
+        BatteryRing(reading: state.primaryBattery,
+                    symbolName: state.deviceForm.symbolName,
+                    diameter: 44, lineWidth: 4)
+            .opacity(state.isDeviceConnected ? 1 : 0.4)
+    }
+
+    private func headerRow(nameSize: CGFloat) -> some View {
         HStack(spacing: 12) {
-            BatteryRing(reading: state.primaryBattery,
-                        symbolName: state.deviceForm.symbolName,
-                        diameter: 44, lineWidth: 4)
-                .opacity(state.isDeviceConnected ? 1 : 0.4)
-
+            headerRing
             VStack(alignment: .leading, spacing: 2) {
-                deviceName
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 6, height: 6)
-                    Text(state.statusText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if state.isConnecting {
-                        ProgressView().controlSize(.mini)
-                    }
-                }
+                Text(headerName)
+                    .font(.system(size: nameSize, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                statusLine
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
+            Spacer(minLength: 0)
             batteryDetail
         }
     }
 
-    /// The whole name, next to three battery rings too: on one line if it
-    /// fits, else a little smaller, else on two lines.
-    private var deviceName: some View {
-        let name = state.isDeviceConnected ? state.displayName : "Headphones"
-        return ViewThatFits(in: .horizontal) {
-            Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            Text(name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+    private var stackedHeader: some View {
+        HStack(spacing: 12) {
+            headerRing
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headerName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .bottom, spacing: 6) {
+                    statusLine
+                    Spacer(minLength: 0)
+                    batteryDetail
+                }
+            }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
+    }
+
+    private var statusLine: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 6, height: 6)
+            Text(state.statusText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if state.isConnecting {
+                ProgressView().controlSize(.mini)
+            }
+        }
     }
 
     @ViewBuilder
@@ -234,10 +262,25 @@ struct MenuBarPopoverView: View {
                 }
             }
             ForEach(state.snapshot.extras.filter { $0.page == .sound }) { setting in
-                HeadsetSettingRow(setting: setting) { manager.set(settingID: setting.id, value: $0) }
-                    .font(.system(size: 12, weight: .medium))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+                if case .toggle(let on) = setting.value {
+                    // Label leading, switch trailing, like the Sony rows.
+                    HStack {
+                        Text(setting.title)
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer(minLength: 8)
+                        Toggle(setting.title, isOn: Binding(get: { on }, set: {
+                            manager.set(settingID: setting.id, value: .toggle($0))
+                        }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+                } else {
+                    HeadsetSettingRow(setting: setting) { manager.set(settingID: setting.id, value: $0) }
+                        .font(.system(size: 12, weight: .medium))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                }
             }
         }
         .padding(10)
