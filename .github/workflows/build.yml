@@ -62,7 +62,6 @@ jobs:
           # The popover for a few made-up headsets, light and dark, from the
           # app's own sources (Tools/PopoverPreview), to look at in the artifact.
           Tools/PopoverPreview/render.sh popover-preview
-          for f in popover-preview/popover-sony-overear-playing-light.png popover-preview/popover-sony-earbuds-paused-dark.png popover-preview/popover-sony-earbuds-short-name-light.png popover-preview/popover-oneplus-long-name-light.png; do echo "B64BEGIN $f"; base64 -i "$f" | tr -d '\n'; echo; echo B64END; done
 
       - uses: actions/upload-artifact@v6
         with:
