@@ -66,11 +66,12 @@ AA <TotalLen> <Slice> 00 [<Fsn>] <Cmd u16 LE> <Seq> <PayLen u16 LE> <Payload>
 | Noise control get | `010C 01 01` | `810C 00 01 01 <mask LE>`; push `0204 03 01 01 <mask>` |
 | Noise control set | `0404 01 01 <mask LE>` (one bit, fewest bytes) | `8404 <status>`; `0E` = no bud in an ear |
 | EQ preset get / set | `010F` / `0406 <id>` | `810F 00 <id>`; the buds send `0504 <id>` on a change. An id outside the model's table is logged; a model with no table but bitmap bit 10 gets one read, only for that log |
+| Gesture table get / set | `0108` / `0401 <count> (<dev> <button> <act> <fn>)…` | `8108 00 <count> <entries>`; `8401 <status>` (`00` accepted, not proof: the table is read back 600 ms later). Bitmap bit 3 gates both |
 | Feature switches get / set | `010D <count> <ids>` / `0403 <id> <01\|00>` | `810D 00 <count> (<id> <value>)…` lists only the ids the buds have; `8403 <status>` (`01` no such id, `02` refused now); changes arrive as `0503 <count> (<id> <value>)…` or, for game mode, push `05 <state>`. Bitmap bit 7 gates `0403` |
 | Firmware | `0105` | `8105 00 <count> "1,2,138,2,2,138,…"` → `138.138.105` |
 | Buds' requests | `0500` time, `050C`, `051C`, `051D`, push `F2` | Answered as documented. Without the time answer, the Nord Buds 3 Pro reset the link 3–5 s after connecting |
 
-Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ, and `010D 02 05 06` on models with low latency. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
+Init order, following the vendor app: wait 300 ms, then bitmap → model → offered events → subscribe → queued user changes → noise mode, battery, wearing, firmware, EQ, `010D 02 05 06` (or `28`) on models with low latency, and `0108` on models with touch controls. After that the buds push battery, wearing and noise changes, and the session re-reads the battery every 5 minutes because some models don't push the case.
 
 ### Model differences (the hard part)
 
@@ -86,9 +87,47 @@ The table holds 41 entries (40 models; the realme Buds T100 has two product ids)
 
 **realme (added for 1.3.0).** Every realme entry comes from QuickBuds' `models.json` (checked 2026-12-15), which was built from realme Link 5.8.811's per-model configuration. Its `ancModes` slots are the bits above (mode 1 Off, 2 Transparency, 3 Light, 8 Medium, 4 Deep, 5 noise cancelling, 7 Smart), and its realme `eqPresets` (types 101-104) are `0406` ids 0 Nature Balance, 1 Bass Boost, 2 Clear Vocals, 3 Clear Bass. Those four presets are on every realme model in the table that has an EQ: the 21 above with noise control (all but the Buds Air Pro), plus the T200 Lite, Wireless 3 Neo, Wireless 6 Neo, Wireless 6, Air 3S, Clip and TechLife Buds: 28 in all. The entries that were already in the table (Air7 Pro, Air 5 Pro, T310, T300, T200) match the list; none changed.
 
-**Low latency (game mode)**, switch `06`: offered on the realme models whose owners confirmed it in QuickBuds' list (`confirmed: game`, and `06` in the model's status query): T110, T100, T200, T200x, T200 Lite, T300, T310, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Wireless 3 and Wireless 5 ANC. The row appears once `810D` lists `06`. A write is read back 1 s after the buds accept it (they apply it about 1 s after the ack, and the T110, T300 and T310 don't push it). OnePlus and OPPO models don't get it in this release: some use `28` instead (bitmap `0423`).
+**Low latency (game mode)**: offered on the models whose owners confirmed it in QuickBuds' list (`confirmed: game`). On realme (1.3.0, with `06` in the model's status query): T110, T100, T200, T200x, T200 Lite, T300, T310, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Wireless 3 and Wireless 5 ANC. On OnePlus and OPPO (1.4.0): Buds 4, Nord Buds 3 Pro, Buds Z2 and Enco Buds2; the other OnePlus / OPPO entries (Buds Pro, Buds, Buds Z, Enco X) have no confirmation and don't get it. The switch id follows QuickBuds' `RowRules.gameModeId`: a model's captured `gameId` (none of ours has one), else `28` when the bitmap has `0x0423` (bit 49), else `06`. The Buds 4's captured bitmap has no `0x0423`, so it uses `06`; for the other three the bitmap decides at connect. The session asks `010D 02 05 <id>`, and the row appears once the reply lists that id. A write is read back 1 s after the buds accept it (they apply it about 1 s after the ack, and the T110, T300 and T310 don't push it); push `05` and `0503` reports follow the same id. Caveat from QuickBuds §16: on the Buds Pro 3 and Nord Buds 4 Pro (not in our table) a `28` write can be acked and still read back `0`, and is refused while no device is audio-connected.
 
-**realme Buds T110 (`062812`).** Battery, wearing, firmware and low latency. The T110 answers with its own Seq; the session matches replies on the command. realme Link shows three EQ presets on it (Bass Boost+, Balanced, Bright), but no source has their `0406` ids: QuickBuds lists the T110 and T01 as "three other presets with unknown ids, no EQ until a capture". So the T110 has no EQ control yet, and the driver logs the id it reads (section 5 says how to send it). Touch controls (`0108` / `0401`; QuickBuds has the T110's rows) are not in this driver yet.
+**Touch controls (1.4.0).** Ported from QuickBuds (GPL-3.0): the `fn` bytes and `options` support bits from `GestureConfig.kt`, the per-model rows from `models.json` (`gestures`, `bothHold`, `oneButton`, `oldTrackBytes`), the read and write from `OPPO-PROTOCOL.md` §15 and §21.4. The Controls page shows one menu per gesture and bud, offering only the actions that model's `options` mask allows, under realme Link's / HeyMelody's names:
+
+| Bit | Action | `fn` | Bit | Action | `fn` |
+|---|---|---|---|---|---|
+| 512 | No action | `00` | 16 | Volume down | `0C` |
+| 4 | Play/Pause | `01` | 1024 | Volume control (slide) | `07` |
+| 32 | Previous track | `05` (`04` with `oldTrackBytes`) | 2048 | Switch track (slide) | `0A` |
+| 64 | Next track | `06` (`05` with `oldTrackBytes`) | 4096 | Switch devices | `0D` |
+| 1 | Voice assistant | `03` | 8192 | Game mode | `11` |
+| 8 | Volume up | `0B` | | | |
+
+The `fn` values `00 01 03 05 06 07 08 0A 0B 0C 11` are captured on Buds 4 (`8108` diffs after rebinding in HeyMelody); `0D` and the old track bytes are HeyMelody's own map. Gesture codes: 1-6 are `act` 1-6 (single, double, triple tap, hold, slide, extra-long hold), 16-18 the stem-press forms of 1-3.
+
+- **Read:** `0108` after the handshake, on models with rows and bitmap bit 3. A row appears only for a gesture and bud the table holds. A function the model's menu doesn't offer (set in the phone app) shows as "Other" and is never written.
+- **Write:** a bud's gesture goes back as the whole table with that bud's slots for that `act` changed in every button group but on-call (`06`): slide can sit in two groups (QuickBuds §15). Holding both buds is one entry, `0401 01 04 01 04 <fn>`, game mode or nothing. Neckbands (`oneButton`) have one button, written as the left bud. A second change builds on the first before its read-back.
+- **Read-back:** 600 ms after the ack (QuickBuds waits the same). A refusal (status ≠ `00`; the buds stop at the first refused entry with `02`) puts the menus back to the last read and says so; a function accepted but not kept (Buds 4 store an unsupported `fn` as none) shows what the buds have, with an error. A change not confirmed when the channel closes is sent again after the next connection's table read. A change made on the phone shows at the next read (connect or refresh).
+- **T110 (own Seq):** replies are matched on the command, so the read, the write and the read-back work with its own Seq (tested with a fake that answers with its own Seq). QuickBuds report #151 shows its commands: `0105`-`0108`, `0401`, `0403`, `0406`, `0407`, `0416`, `010D`, `010F`, no `0109` / `0205` / `010C`.
+
+| Model | Gestures (per bud unless noted) | Actions |
+|---|---|---|
+| realme Buds T110, T200 Lite, Air 3S | Double tap, triple tap, hold; hold both earbuds | 637 each: No action, Play/Pause, Previous, Next, Voice assistant, Volume up / down. Hold both: No action, Game mode |
+| realme Buds T200x | Double tap, triple tap; hold both earbuds | 637; 8829 (581 + volume up, game mode) |
+| realme Buds Air7 Pro, Air8 Pro | Double tap, triple tap | 581 (No action, Play/Pause, Next, Voice assistant); 8801 (+ Game mode) |
+| realme Buds Air 5 Pro, T310, T200, T500, T500 Pro (and HP Edition, TechLife), Air6 Pro, Air7, Air8, N1, Clip, TechLife Buds | Double tap, triple tap | 581; 8825 (+ Volume up / down, Game mode) |
+| realme Buds T300, Air 5, Air6, N1 Pro | Double tap, triple tap | 581; 12921 (8825 + Switch devices) |
+| realme Buds Wireless 3 Neo, 5 ANC, 6 Neo, 6, 6 ANC | One button: single, double, triple press, hold | 8805 each (No action, Play/Pause, Next, Voice assistant, Game mode) |
+| OnePlus Buds 4 | Single tap, double tap, triple tap, slide | 516; 8807; 3154531 (AI bits dropped); 3584 (No action, Volume control, Switch track) |
+| OnePlus Nord Buds 3 Pro | Single, double, triple tap, extra-long hold | 516; 8807; 8803; 536 (No action, Volume up / down) |
+| OnePlus Buds Z2 | Single, double, triple tap, extra-long hold | 612; 613; 613; 4608 (No action, Switch devices) |
+| OnePlus Buds Pro | Triple tap | 33 (Voice assistant, Previous) |
+| OnePlus Buds, Buds Z | Double tap | 101 (Play/Pause, Previous, Next, Voice assistant; old track bytes) |
+| OPPO Enco X | Double, triple tap, slide, extra-long hold | 612; 515; 3584; 4608 |
+| OPPO Enco Buds2 | Single, double, triple tap, hold | 516; 8805; 8801; 536 |
+
+Only the T110, T200x, T300, T310, T200, T500, T500 Pro, Air 5, Air6, Air6 Pro, Air7, Air7 Pro, Air8, Air8 Pro, Air 3S, T200 Lite, Clip, Wireless 5 ANC, Buds 4, Nord Buds 3 Pro, Buds Z2, Enco X and Enco Buds2 have `confirmed: gestures` from an owner; the Air7 Pro's owner confirmed the realme writes, and the Buds 4's are captured. The rest come from the vendor apps' menus.
+
+**Touch controls left out (need a capture or more work):** the noise-control hold (gesture codes 11 / 20 / 27 on Buds 4, Nord Buds 3 Pro, Buds Z2, Buds Pro, Enco X and every realme model with `holdMask`): binding it is `fn 08`, but which modes it cycles is a separate mask (`0404 02 <kind> <mask>`, read `010C 02 01`) in each model's noise slots, and the per-bud hold choices; on-call gestures (`btn 06`); the realme Buds Air Pro (`200006`), whose table needs a special read payload and is sparse; options outside the bits above (AI summary and translation, favourite music, zen mode, collect music), "Open app" (a phone-side feature), and volume on the noise-cycle hold, which QuickBuds marks as not offered (T500, Air8, T200x). The OnePlus Buds Pro rows 14 / 15 are text only. The realme Buds Q2s, T100, Wireless 3 and T01 have no rows in the list.
+
+**realme Buds T110 (`062812`).** Battery, firmware, low latency and, from 1.4.0, touch controls: double tap, triple tap and hold on each bud (No action, Play/Pause, Previous track, Next track, Voice assistant, Volume up, Volume down) and holding both earbuds (No action or Game mode), from QuickBuds' `models.json` (`options` 637, `bothHold`; its owners confirmed gestures). Its bitmap (QuickBuds report #151) has no wearing command, so wearing status stays hidden. The T110 answers with its own Seq; the session matches replies on the command. realme Link shows three EQ presets on it (Bass Boost+, Balanced, Bright), but no source has their `0406` ids: QuickBuds lists the T110 and T01 as "three other presets with unknown ids, no EQ until a capture". So the T110 has no EQ control yet, and the driver logs the id it reads (section 5 says how to send it).
 
 **Need a capture (left out):** the T110 and T01 EQ ids; noise and EQ on the realme Buds Q2s, Air 3, Air 3 Neo, T01 and the older Air / Air 2 / Wireless 2 models (no `ancModes` or `eqPresets` in the list); low latency on models without an owner's confirmation (N1, N1 Pro, Air 5 Pro, Wireless 6 family, Clip, TechLife Buds, Buds Air Pro).
 
@@ -96,7 +135,7 @@ Phase 2 can import QuickBuds' full model list, which is GPL-3.0 and so licence-c
 
 ### Not in phase 1
 
-Gestures (`0108` / `0401`), switches other than low latency (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
+The noise-control hold and on-call gestures (single-choice gestures arrived in 1.4.0), switches other than low latency (`010D` / `0403`), custom EQ and BassWave (`0418`, `041B`), dual connection, find my earbuds (`0400`), the batch query `012F`, and a Smart ANC level shown as a sub-label. All are documented in the same source and can be added the same way: a payload, a decoder, a test and a session intent.
 
 ---
 
@@ -627,7 +666,8 @@ The OPPO core is tested against a simulated pair built from the documented frame
 - Battery pushes, including the case with the lid open and closed (the case reports only with the lid open on Buds 4), and the 5-minute re-read.
 - Noise-control writes and read-back on each table entry other than the Buds 4 and Air7 Pro, whose owners already confirmed them upstream. The flat (Buds Z2 / Enco X) and Nord Buds 3 Pro layouts come only from the vendor model list.
 - EQ preset ids per model, and the `0x0504` change report.
-- Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports.
+- Low latency on each realme model that offers it: the write, the 1 s read-back and the `05` / `0503` reports. On the Buds 4, Nord Buds 3 Pro, Buds Z2 and Enco Buds2: which switch the bitmap picks (`06` or `28`) and that the read-back agrees.
+- Touch controls on each model with rows, the realme Buds T110 first: that `0108` lists every row (a row the table lacks stays hidden; the `gestures not in the buds' table` line names it), that the whole-table write is accepted and read back, that holding both buds is listed as its own `dev 04` entry, and that a neckband's button is the left bud's slots. The `gesture table:` line in Activity shows what the buds hold.
 - That answering `0x0500` with the time keeps the Nord Buds 3 Pro connected.
 - Multipoint behaviour: the vendor service takes one link per phone, so check that the Mac and a phone can both connect.
 
