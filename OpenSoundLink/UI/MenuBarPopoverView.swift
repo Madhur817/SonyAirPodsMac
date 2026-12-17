@@ -119,7 +119,9 @@ struct MenuBarPopoverView: View {
                     .fixedSize()
                 statusLine
             }
-            Spacer(minLength: 0)
+            // A flexible frame, not a Spacer: ViewThatFits measures the ideal
+            // width, which is then the name's own.
+            .frame(maxWidth: .infinity, alignment: .leading)
             batteryDetail
         }
     }
