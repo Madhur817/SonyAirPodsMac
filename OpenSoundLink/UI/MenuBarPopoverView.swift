@@ -300,7 +300,7 @@ struct MenuBarPopoverView: View {
                 PlaybackTransportButtons(isPlaying: playback.isPlaying, compact: true) { manager.sendMediaKey($0) }
             }
             if let volume = playback.volume {
-                HeadsetVolumeSlider(level: volume) { manager.setVolume($0) }
+                HeadsetVolumeSlider(level: volume, showsTicks: false) { manager.setVolume($0) }
                     .controlSize(.small)
             }
         }

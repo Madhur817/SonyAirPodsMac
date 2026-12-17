@@ -141,6 +141,8 @@ struct PlaybackTransportButtons: View {
 /// the drag ends; while dragging, the slider keeps its own value.
 struct HeadsetVolumeSlider: View {
     let level: HeadsetLevel
+    /// A tick mark per step (My Device); off in the popover, like Control Center.
+    var showsTicks = true
     let onSet: (Int) -> Void
 
     @State private var draft: Double = 0
@@ -152,12 +154,8 @@ struct HeadsetVolumeSlider: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Slider(value: $draft, in: Double(level.range.lowerBound)...Double(level.range.upperBound), step: 1,
-                   onEditingChanged: { editing in
-                       isDragging = editing
-                       if !editing { onSet(Int(draft.rounded())) }
-                   })
-            .accessibilityLabel("Headphone volume")
+            slider
+                .accessibilityLabel("Headphone volume")
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
@@ -167,6 +165,21 @@ struct HeadsetVolumeSlider: View {
         .onChange(of: level.value) { value in
             if !isDragging { draft = Double(value) }
         }
+    }
+
+    @ViewBuilder
+    private var slider: some View {
+        let range = Double(level.range.lowerBound)...Double(level.range.upperBound)
+        if showsTicks {
+            Slider(value: $draft, in: range, step: 1, onEditingChanged: editingChanged)
+        } else {
+            Slider(value: $draft, in: range, onEditingChanged: editingChanged)
+        }
+    }
+
+    private func editingChanged(_ editing: Bool) {
+        isDragging = editing
+        if !editing { onSet(Int(draft.rounded())) }
     }
 }
 
